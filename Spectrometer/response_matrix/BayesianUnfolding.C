@@ -1,0 +1,866 @@
+// ============================================================================
+// BayesianUnfolding.C
+// Bayesian reconstruction of pulsed gamma-ray spectra
+// ============================================================================
+
+// Standard C++ libraries
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <vector>
+
+// ROOT libraries
+#include "TCanvas.h"
+#include "TFile.h"
+#include "TGraphAsymmErrors.h"
+#include "TH1D.h"
+#include "TLegend.h"
+#include "TMatrixD.h"
+#include "TMatrixDSym.h"
+#include "TRandom3.h"
+#include "TString.h"
+#include "TTree.h"
+
+// ============================================================================
+// Main function
+// ============================================================================
+
+void BayesianUnfolding() {
+  // ========================================================================
+  // CONFIGURATION
+  // ========================================================================
+
+  const int nLayers = 180;
+  const int nBins = 50;
+  const int nPhotons = 10000;
+
+  const double pi = 3.14159265358979323846;
+
+  // ========================================================================
+  // BLOCK 1: Load response matrix and experimental dataset
+  // ========================================================================
+
+  // ------------------------------------------------------------------------
+  // Load response matrix
+  // ------------------------------------------------------------------------
+
+  std::unique_ptr<TFile> responseFile(
+      TFile::Open("response_matrix_extracted.root", "READ"));
+
+  if (!responseFile || responseFile->IsZombie()) {
+    std::cerr << "Cannot open response matrix file." << std::endl;
+    return;
+  }
+
+  TMatrixD *matrix = nullptr;
+
+  responseFile->GetObject("R_layer_energy_MeV_per_gamma", matrix);
+
+  if (!matrix || matrix->GetNrows() != nLayers || matrix->GetNcols() != nBins) {
+
+    std::cerr << "Invalid response matrix." << std::endl;
+    return;
+  }
+
+  TMatrixD R = *matrix;
+
+  // ------------------------------------------------------------------------
+  // Load covariance matrices
+  // ------------------------------------------------------------------------
+
+  // C[j][l] contains the pulse-level variance of layer l
+  // for monoenergetic bin j.
+
+  std::vector<std::vector<double>> C(nBins, std::vector<double>(nLayers, 0.0));
+
+  for (int j = 0; j < nBins; ++j) {
+
+    TString name = TString::Format("pulse_covariance_bin_%02d", j);
+
+    TMatrixDSym *covariance = nullptr;
+
+    responseFile->GetObject(name.Data(), covariance);
+
+    if (!covariance || covariance->GetNrows() != nLayers) {
+
+      std::cerr << "Missing covariance: " << name << std::endl;
+      return;
+    }
+
+    for (int l = 0; l < nLayers; ++l) {
+
+      C[j][l] = (*covariance)(l, l);
+
+      if (!std::isfinite(C[j][l]) || C[j][l] < 0.0) {
+        std::cerr << "Invalid variance." << std::endl;
+        return;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // Load original dataset
+  // ------------------------------------------------------------------------
+
+  std::unique_ptr<TFile> dataFile(
+      TFile::Open("../ml/layer_signals.root", "READ"));
+
+  if (!dataFile || dataFile->IsZombie()) {
+    std::cerr << "Cannot open original dataset." << std::endl;
+    return;
+  }
+
+  TTree *tree = nullptr;
+
+  dataFile->GetObject("LayerSignals", tree);
+
+  if (!tree) {
+    std::cerr << "TTree LayerSignals not found." << std::endl;
+    return;
+  }
+
+  // ========================================================================
+  // BLOCK 2: Load all experimental pulses
+  // ========================================================================
+
+  // ROOT branches
+  Int_t nPrimary = 0;
+
+  std::vector<double> *layerEdep = nullptr;
+  std::vector<double> *gammaSpectrum = nullptr;
+
+  tree->SetBranchAddress("n_primary_gammas", &nPrimary);
+  tree->SetBranchAddress("layer_edep_MeV", &layerEdep);
+  tree->SetBranchAddress("gamma_spectrum", &gammaSpectrum);
+
+  // Store all observed profiles and their true spectra
+  std::vector<std::vector<double>> observedProfiles;
+  std::vector<std::vector<double>> trueSpectra;
+
+  const Long64_t nPulses = tree->GetEntries();
+
+  for (Long64_t entry = 0; entry < nPulses; ++entry) {
+    if (tree->GetEntry(entry) <= 0 || !layerEdep || !gammaSpectrum) {
+
+      std::cerr << "Cannot read event: " << entry << std::endl;
+      return;
+    }
+
+    if (layerEdep->size() != nLayers || gammaSpectrum->size() != nBins ||
+        nPrimary != nPhotons) {
+
+      std::cerr << "Invalid event: " << entry << std::endl;
+      return;
+    }
+
+    // Store observed detector profile
+    observedProfiles.emplace_back(layerEdep->begin(), layerEdep->end());
+
+    // Store true spectrum only for final validation
+    std::vector<double> truth(gammaSpectrum->begin(), gammaSpectrum->end());
+
+    double sum = 0.0;
+
+    for (double value : truth) {
+      sum += value;
+    }
+
+    if (std::abs(sum - nPhotons) > 1e-6) {
+      std::cerr << "Invalid truth spectrum: " << entry << std::endl;
+      return;
+    }
+
+    // Normalize true spectrum
+    for (double &value : truth) {
+      value /= sum;
+    }
+
+    trueSpectra.push_back(std::move(truth));
+  }
+
+  std::cout << "Loaded pulses: " << observedProfiles.size() << std::endl;
+
+  // ========================================================================
+  // BLOCK 3: Parametric spectrum and Bayesian prior
+  // ========================================================================
+
+  // Parameter vector:
+  // theta[0] = Ap / Ac
+  // theta[1] = Peak energy (MeV)
+  // theta[2] = Peak sigma (MeV)
+
+  const double Emin = 0.1;
+  const double Emax = 500.0;
+  const double binWidth = (Emax - Emin) / nBins;
+
+  // Original generator parameter ranges
+  const double AcMin = 0.675;
+  const double AcMax = 0.825;
+
+  const double ApMin = 0.2;
+  const double ApMax = 2.0;
+
+  const double EpMin = 1.0;
+  const double EpMax = 450.0;
+
+  const double sigmaMin = 8.0;
+  const double sigmaMax = 10.0;
+
+  // ------------------------------------------------------------------------
+  // 1. Precompute continuum integrals
+  // ------------------------------------------------------------------------
+
+  std::vector<double> continuumIntegral(nBins, 0.0);
+
+  // Simpson integration
+  const int nSteps = 20;
+
+  for (int j = 0; j < nBins; ++j) {
+    const double a = Emin + j * binWidth;
+    const double b = a + binWidth;
+    const double h = (b - a) / nSteps;
+
+    double integral = 0.0;
+
+    for (int k = 0; k <= nSteps; ++k) {
+      const double E = a + k * h;
+
+      const double value = std::pow(1.0 + E / 5.0, -1.0) * std::exp(-E / 350.0);
+
+      if (k == 0 || k == nSteps)
+        integral += value;
+      else if (k % 2 == 0)
+        integral += 2.0 * value;
+      else
+        integral += 4.0 * value;
+    }
+
+    continuumIntegral[j] = integral * h / 3.0;
+  }
+
+  // ------------------------------------------------------------------------
+  // 2. Convert spectrum parameters into 50 normalized energy bins
+  // ------------------------------------------------------------------------
+
+  auto spectrumFromParameters =
+      [&](const std::vector<double> &theta) -> std::vector<double> {
+    const double ratio = theta[0];
+    const double Ep = theta[1];
+    const double sigma = theta[2];
+
+    std::vector<double> p(nBins, 0.0);
+
+    double sum = 0.0;
+
+    for (int j = 0; j < nBins; ++j) {
+      const double a = Emin + j * binWidth;
+      const double b = a + binWidth;
+
+      // Integrate the Gaussian peak analytically
+      const double gaussianIntegral =
+          sigma * std::sqrt(M_PI / 2.0) *
+          (std::erf((b - Ep) / (std::sqrt(2.0) * sigma)) -
+           std::erf((a - Ep) / (std::sqrt(2.0) * sigma)));
+
+      // The common continuum amplitude Ac cancels
+      const double weight = continuumIntegral[j] + ratio * gaussianIntegral;
+
+      p[j] = weight;
+      sum += weight;
+    }
+
+    // Normalize the spectrum
+    for (double &value : p)
+      value /= sum;
+
+    return p;
+  };
+
+  // ------------------------------------------------------------------------
+  // 3. Define the prior on the three parameters
+  // ------------------------------------------------------------------------
+
+  auto logPrior = [&](const std::vector<double> &theta) -> double {
+    if (theta.size() != 3)
+      return -std::numeric_limits<double>::infinity();
+
+    const double ratio = theta[0];
+    const double Ep = theta[1];
+    const double sigma = theta[2];
+
+    // Physical parameter limits
+    if (ratio <= 0.0 || Ep < EpMin || Ep > EpMax || sigma < sigmaMin ||
+        sigma > sigmaMax)
+      return -std::numeric_limits<double>::infinity();
+
+    // Induced probability density of Ap / Ac
+    const double lower = std::max(AcMin, ApMin / ratio);
+
+    const double upper = std::min(AcMax, ApMax / ratio);
+
+    if (upper <= lower)
+      return -std::numeric_limits<double>::infinity();
+
+    const double ratioDensity = (upper * upper - lower * lower) /
+                                (2.0 * (AcMax - AcMin) * (ApMax - ApMin));
+
+    if (ratioDensity <= 0.0)
+      return -std::numeric_limits<double>::infinity();
+
+    // Independent uniform priors on Ep and sigma
+    return std::log(ratioDensity) - std::log(EpMax - EpMin) -
+           std::log(sigmaMax - sigmaMin);
+  };
+
+  std::cout << "\nParametric spectrum and prior initialized." << std::endl;
+
+  // ========================================================================
+  // BLOCK 4: Forward model, likelihood and log-posterior
+  // ========================================================================
+
+  // ------------------------------------------------------------------------
+  // 1. Calculate the expected longitudinal detector profile
+  // ------------------------------------------------------------------------
+
+  auto predictProfile =
+      [&](const std::vector<double> &p) -> std::vector<double> {
+    std::vector<double> predicted(nLayers, 0.0);
+
+    for (int l = 0; l < nLayers; ++l) {
+      for (int j = 0; j < nBins; ++j) {
+        predicted[l] += nPhotons * R(l, j) * p[j];
+      }
+    }
+
+    return predicted;
+  };
+
+  // ------------------------------------------------------------------------
+  // 2. Calculate the expected variance in each detector layer
+  // ------------------------------------------------------------------------
+
+  auto predictVariance =
+      [&](const std::vector<double> &p) -> std::vector<double> {
+    std::vector<double> variance(nLayers, 0.0);
+
+    for (int l = 0; l < nLayers; ++l) {
+      double meanPerPhoton = 0.0;
+      double secondMoment = 0.0;
+      double showerVariance = 0.0;
+
+      for (int j = 0; j < nBins; ++j) {
+        const double response = R(l, j);
+
+        meanPerPhoton += p[j] * response;
+
+        secondMoment += p[j] * response * response;
+
+        showerVariance += p[j] * C[j][l];
+      }
+
+      // Account for fluctuations in the photon energy distribution
+      double spectrumVariance =
+          nPhotons * (secondMoment - meanPerPhoton * meanPerPhoton);
+
+      spectrumVariance = std::max(0.0, spectrumVariance);
+
+      // Combine shower and spectrum fluctuations
+      variance[l] = showerVariance + spectrumVariance;
+    }
+
+    return variance;
+  };
+
+  // ------------------------------------------------------------------------
+  // 3. Gaussian diagonal log-likelihood
+  // ------------------------------------------------------------------------
+
+  auto logLikelihood =
+      [&](const std::vector<double> &theta,
+          const std::vector<double> &observedProfile) -> double {
+    if (observedProfile.size() != nLayers)
+      return -std::numeric_limits<double>::infinity();
+
+    // Convert parameters into a normalized spectrum
+    const std::vector<double> p = spectrumFromParameters(theta);
+
+    // Calculate the predicted detector profile
+    const std::vector<double> predicted = predictProfile(p);
+
+    // Calculate the predicted variance
+    const std::vector<double> variance = predictVariance(p);
+
+    double logL = 0.0;
+
+    for (int l = 0; l < nLayers; ++l) {
+      if (!std::isfinite(variance[l]) || variance[l] <= 0.0) {
+        return -std::numeric_limits<double>::infinity();
+      }
+
+      // Difference between observed and predicted deposition
+      const double residual = observedProfile[l] - predicted[l];
+
+      // Gaussian log-likelihood contribution
+      logL += -0.5 * (std::log(2.0 * pi * variance[l]) +
+                      residual * residual / variance[l]);
+    }
+
+    return logL;
+  };
+
+  // ------------------------------------------------------------------------
+  // 4. Define the log-posterior
+  // ------------------------------------------------------------------------
+
+  auto logPosterior =
+      [&](const std::vector<double> &theta,
+          const std::vector<double> &observedProfile) -> double {
+    const double lp = logPrior(theta);
+
+    if (!std::isfinite(lp))
+      return -std::numeric_limits<double>::infinity();
+
+    const double ll = logLikelihood(theta, observedProfile);
+
+    if (!std::isfinite(ll))
+      return -std::numeric_limits<double>::infinity();
+
+    return lp + ll;
+  };
+
+  std::cout << "Forward model and likelihood initialized." << std::endl;
+
+  // ========================================================================
+  // BLOCK 5: Metropolis-Hastings MCMC and event-by-event reconstruction
+  // ========================================================================
+
+  // ------------------------------------------------------------------------
+  // 1. MCMC configuration
+  // ------------------------------------------------------------------------
+
+  const int nIterations = 10000;
+  const int nBurnIn = 2500;
+  const int thinning = 5;
+
+  // Set to -1 to process all available pulses
+  const Long64_t maxEventsToProcess = 5;
+
+  // Save plots for the first four pulses
+  const Long64_t nEventsToPlot = 4;
+
+  // Proposal widths for the three parameters
+  const double proposalWidth[3] = {
+      0.05, // Relative amplitude ratio
+      8.0,  // Peak energy in MeV
+      0.10  // Peak width in MeV
+  };
+
+  // Reproducible random-number generator
+  TRandom3 rng(123456);
+
+  // ------------------------------------------------------------------------
+  // 2. Create the output ROOT file
+  // ------------------------------------------------------------------------
+
+  std::unique_ptr<TFile> outputFile(
+      TFile::Open("BayesianUnfolding_results.root", "RECREATE"));
+
+  if (!outputFile || outputFile->IsZombie()) {
+    std::cerr << "Cannot create output ROOT file." << std::endl;
+    return;
+  }
+
+  // ------------------------------------------------------------------------
+  // 3. Create a tree to store the reconstruction results
+  // ------------------------------------------------------------------------
+
+  TTree resultTree("BayesianResults",
+                   "Bayesian reconstruction results for each pulse");
+
+  resultTree.SetDirectory(outputFile.get());
+
+  Long64_t eventIndex = 0;
+
+  double meanRatio = 0.0;
+  double meanPeakEnergy = 0.0;
+  double meanPeakSigma = 0.0;
+  double acceptanceRate = 0.0;
+
+  int posteriorSampleCount = 0;
+
+  std::vector<double> outputTruthSpectrum(nBins, 0.0);
+  std::vector<double> outputRecoSpectrum(nBins, 0.0);
+  std::vector<double> outputSpectrumQ16(nBins, 0.0);
+  std::vector<double> outputSpectrumQ84(nBins, 0.0);
+
+  resultTree.Branch("event", &eventIndex, "event/L");
+
+  resultTree.Branch("mean_ratio", &meanRatio, "mean_ratio/D");
+
+  resultTree.Branch("mean_peak_energy_MeV", &meanPeakEnergy,
+                    "mean_peak_energy_MeV/D");
+
+  resultTree.Branch("mean_peak_sigma_MeV", &meanPeakSigma,
+                    "mean_peak_sigma_MeV/D");
+
+  resultTree.Branch("acceptance_rate", &acceptanceRate, "acceptance_rate/D");
+
+  resultTree.Branch("posterior_sample_count", &posteriorSampleCount,
+                    "posterior_sample_count/I");
+
+  resultTree.Branch("truth_spectrum", &outputTruthSpectrum);
+
+  resultTree.Branch("reconstructed_spectrum", &outputRecoSpectrum);
+
+  resultTree.Branch("spectrum_q16", &outputSpectrumQ16);
+
+  resultTree.Branch("spectrum_q84", &outputSpectrumQ84);
+
+  // ------------------------------------------------------------------------
+  // 4. Quantile calculation
+  // ------------------------------------------------------------------------
+
+  auto calculateQuantile = [](std::vector<double> values,
+                              double probability) -> double {
+    if (values.empty())
+      return 0.0;
+
+    std::sort(values.begin(), values.end());
+
+    const double position = probability * (values.size() - 1);
+
+    const size_t lowerIndex = static_cast<size_t>(std::floor(position));
+
+    const size_t upperIndex = static_cast<size_t>(std::ceil(position));
+
+    const double fraction = position - lowerIndex;
+
+    return values[lowerIndex] +
+           fraction * (values[upperIndex] - values[lowerIndex]);
+  };
+
+  // ------------------------------------------------------------------------
+  // 5. Determine the number of events to process
+  // ------------------------------------------------------------------------
+
+  const Long64_t nEventsToProcess = (maxEventsToProcess < 0)
+                                        ? nPulses
+                                        : std::min(nPulses, maxEventsToProcess);
+
+  std::cout << "\nStarting MCMC reconstruction." << std::endl;
+
+  std::cout << "Events to process: " << nEventsToProcess << std::endl;
+
+  // ========================================================================
+  // EVENT LOOP
+  // ========================================================================
+
+  for (Long64_t ievt = 0; ievt < nEventsToProcess; ++ievt) {
+    std::cout << "\nProcessing event " << ievt + 1 << " / " << nEventsToProcess
+              << std::endl;
+
+    // Get the measured longitudinal profile
+    const std::vector<double> &observedProfile = observedProfiles[ievt];
+
+    // --------------------------------------------------------------------
+    // 6. Initialize the Markov chain from the prior
+    // --------------------------------------------------------------------
+
+    std::vector<double> currentTheta(3, 0.0);
+
+    double currentLogPosterior = -std::numeric_limits<double>::infinity();
+
+    bool initialized = false;
+
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+      // Sample the original independent amplitudes
+      const double Ac = rng.Uniform(AcMin, AcMax);
+      const double Ap = rng.Uniform(ApMin, ApMax);
+
+      // Sample peak energy and width
+      const double Ep = rng.Uniform(EpMin, EpMax);
+      const double sigma = rng.Uniform(sigmaMin, sigmaMax);
+
+      currentTheta = {Ap / Ac, Ep, sigma};
+
+      currentLogPosterior = logPosterior(currentTheta, observedProfile);
+
+      if (std::isfinite(currentLogPosterior)) {
+        initialized = true;
+        break;
+      }
+    }
+
+    if (!initialized) {
+      std::cerr << "Cannot initialize chain for event " << ievt << std::endl;
+      continue;
+    }
+
+    // --------------------------------------------------------------------
+    // 7. Run the Metropolis-Hastings chain
+    // --------------------------------------------------------------------
+
+    std::vector<std::vector<double>> posteriorTheta;
+
+    int acceptedTotal = 0;
+    int acceptedProduction = 0;
+
+    for (int iteration = 0; iteration < nIterations; ++iteration) {
+      // Generate a new candidate from the current state
+      std::vector<double> proposedTheta = currentTheta;
+
+      for (int k = 0; k < 3; ++k) {
+        proposedTheta[k] += rng.Gaus(0.0, proposalWidth[k]);
+      }
+
+      // Evaluate the proposed state
+      const double proposedLogPosterior =
+          logPosterior(proposedTheta, observedProfile);
+
+      bool accepted = false;
+
+      if (std::isfinite(proposedLogPosterior)) {
+        const double logAcceptance = proposedLogPosterior - currentLogPosterior;
+
+        // Symmetric Gaussian proposal
+        if (logAcceptance >= 0.0 || std::log(rng.Uniform()) < logAcceptance) {
+          currentTheta = proposedTheta;
+
+          currentLogPosterior = proposedLogPosterior;
+
+          accepted = true;
+          ++acceptedTotal;
+        }
+      }
+
+      if (iteration >= nBurnIn) {
+        if (accepted)
+          ++acceptedProduction;
+      }
+
+      // Store the current state after burn-in
+      if (iteration >= nBurnIn && (iteration - nBurnIn) % thinning == 0) {
+        posteriorTheta.push_back(currentTheta);
+      }
+    }
+
+    if (posteriorTheta.empty()) {
+      std::cerr << "No posterior samples for event " << ievt << std::endl;
+      continue;
+    }
+
+    acceptanceRate =
+        static_cast<double>(acceptedProduction) / (nIterations - nBurnIn);
+
+    posteriorSampleCount = static_cast<int>(posteriorTheta.size());
+
+    std::cout << "Posterior samples: " << posteriorSampleCount << std::endl;
+
+    std::cout << "Production acceptance rate: " << acceptanceRate << std::endl;
+
+    // --------------------------------------------------------------------
+    // 8. Calculate the posterior mean of the parameters
+    // --------------------------------------------------------------------
+
+    std::vector<double> meanTheta(3, 0.0);
+
+    for (const auto &theta : posteriorTheta) {
+      for (int k = 0; k < 3; ++k)
+        meanTheta[k] += theta[k];
+    }
+
+    for (double &value : meanTheta)
+      value /= posteriorTheta.size();
+
+    meanRatio = meanTheta[0];
+    meanPeakEnergy = meanTheta[1];
+    meanPeakSigma = meanTheta[2];
+
+    // --------------------------------------------------------------------
+    // 9. Build the spectrum for every posterior sample
+    // --------------------------------------------------------------------
+
+    std::vector<double> meanSpectrum(nBins, 0.0);
+
+    std::vector<std::vector<double>> samplesByBin(nBins);
+
+    for (const auto &theta : posteriorTheta) {
+      const std::vector<double> p = spectrumFromParameters(theta);
+
+      for (int j = 0; j < nBins; ++j) {
+        meanSpectrum[j] += p[j];
+
+        samplesByBin[j].push_back(p[j]);
+      }
+    }
+
+    // Calculate posterior mean spectrum
+    for (double &value : meanSpectrum)
+      value /= posteriorTheta.size();
+
+    // --------------------------------------------------------------------
+    // 10. Calculate the 68% credible interval for each bin
+    // --------------------------------------------------------------------
+
+    std::vector<double> spectrumQ16(nBins, 0.0);
+    std::vector<double> spectrumQ84(nBins, 0.0);
+
+    for (int j = 0; j < nBins; ++j) {
+      spectrumQ16[j] = calculateQuantile(samplesByBin[j], 0.16);
+
+      spectrumQ84[j] = calculateQuantile(samplesByBin[j], 0.84);
+    }
+
+    // --------------------------------------------------------------------
+    // 11. Store the results for this event
+    // --------------------------------------------------------------------
+
+    eventIndex = ievt;
+
+    outputTruthSpectrum = trueSpectra[ievt];
+    outputRecoSpectrum = meanSpectrum;
+    outputSpectrumQ16 = spectrumQ16;
+    outputSpectrumQ84 = spectrumQ84;
+
+    resultTree.Fill();
+
+    // ====================================================================
+    // 12. Plot truth and reconstructed spectra for the first events
+    // ====================================================================
+
+    if (ievt < nEventsToPlot) {
+      TString truthName =
+          TString::Format("hTruth_event_%04lld", static_cast<long long>(ievt));
+
+      TString recoName =
+          TString::Format("hReco_event_%04lld", static_cast<long long>(ievt));
+
+      TString bandName =
+          TString::Format("g68_event_%04lld", static_cast<long long>(ievt));
+
+      TString canvasName = TString::Format("cBayesian_event_%04lld",
+                                           static_cast<long long>(ievt));
+
+      TString canvasTitle = TString::Format(
+          "Bayesian reconstruction - event %lld", static_cast<long long>(ievt));
+
+      // Create truth and reconstructed histograms
+      TH1D hTruth(truthName.Data(), canvasTitle.Data(), nBins, Emin, Emax);
+
+      TH1D hReco(recoName.Data(), canvasTitle.Data(), nBins, Emin, Emax);
+
+      hTruth.SetDirectory(nullptr);
+      hReco.SetDirectory(nullptr);
+
+      // Fill histograms with normalized spectra
+      for (int j = 0; j < nBins; ++j) {
+        hTruth.SetBinContent(j + 1, trueSpectra[ievt][j]);
+
+        hReco.SetBinContent(j + 1, meanSpectrum[j]);
+      }
+
+      // Build the posterior 68% uncertainty band
+      TGraphAsymmErrors band(nBins);
+
+      band.SetName(bandName.Data());
+
+      for (int j = 0; j < nBins; ++j) {
+        const double x = Emin + (j + 0.5) * binWidth;
+
+        const double y = 0.5 * (spectrumQ16[j] + spectrumQ84[j]);
+
+        const double yErrorLow = y - spectrumQ16[j];
+
+        const double yErrorHigh = spectrumQ84[j] - y;
+
+        band.SetPoint(j, x, y);
+
+        band.SetPointError(j, 0.5 * binWidth, 0.5 * binWidth, yErrorLow,
+                           yErrorHigh);
+      }
+
+      // Set histogram styles
+      hTruth.SetLineColor(kBlack);
+      hTruth.SetLineWidth(2);
+
+      hReco.SetLineColor(kRed + 1);
+      hReco.SetLineWidth(2);
+      hReco.SetLineStyle(2);
+
+      band.SetFillColor(kRed - 9);
+      band.SetFillStyle(3001);
+      band.SetLineColor(kRed - 9);
+
+      hTruth.GetXaxis()->SetTitle("Photon energy [MeV]");
+      hTruth.GetYaxis()->SetTitle("Probability per energy bin");
+
+      hTruth.SetStats(false);
+      hReco.SetStats(false);
+
+      const double plotMaximum =
+          1.25 * std::max(hTruth.GetMaximum(), hReco.GetMaximum());
+
+      hTruth.SetMaximum(plotMaximum);
+      hTruth.SetMinimum(0.0);
+
+      // Create canvas
+      TCanvas canvas(canvasName.Data(), canvasTitle.Data(), 900, 650);
+
+      // Draw truth, uncertainty band and posterior mean
+      hTruth.Draw("HIST");
+
+      band.Draw("2 SAME");
+
+      hTruth.Draw("HIST SAME");
+      hReco.Draw("HIST SAME");
+
+      // Add legend
+      TLegend legend(0.55, 0.72, 0.88, 0.88);
+
+      legend.AddEntry(&hTruth, "Geant4 truth", "l");
+
+      legend.AddEntry(&hReco, "Bayesian posterior mean", "l");
+
+      legend.AddEntry(&band, "68% credible interval", "f");
+
+      legend.Draw();
+
+      canvas.Modified();
+      canvas.Update();
+
+      // Save the plot as PNG
+      TString pngName = TString::Format("Bayesian_event_%04lld.png",
+                                        static_cast<long long>(ievt));
+
+      canvas.SaveAs(pngName.Data());
+
+      // Save histograms and canvas in the ROOT output file
+      outputFile->cd();
+
+      hTruth.Write();
+      hReco.Write();
+      band.Write();
+      canvas.Write();
+    }
+
+    if ((ievt + 1) % 10 == 0) {
+      std::cout << "Completed " << ievt + 1 << " events." << std::endl;
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 13. Save the complete result tree
+  // ------------------------------------------------------------------------
+
+  outputFile->cd();
+
+  resultTree.Write();
+
+  outputFile->Close();
+
+  std::cout << "\nMCMC reconstruction completed." << std::endl;
+
+  std::cout << "Output file: BayesianUnfolding_results.root" << std::endl;
+}

@@ -44,6 +44,7 @@ set(SCRIPTS
   init_vis.mac
   run.mac
   vis.mac
+  response_matrix.mac
   )
 
 foreach(_script ${SCRIPTS})

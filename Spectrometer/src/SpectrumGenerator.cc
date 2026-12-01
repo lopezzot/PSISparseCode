@@ -86,11 +86,10 @@ SpectrumGenerator::GenerateAcceleratorSpectrum(G4int numberOfGammas) {
   // Allow only a small event-to-event variation of the
   // continuum normalization.
   const G4double continuumAmplitude =
-      G4UniformRand() *
-          (SimulationConfig::AcceleratorContinuumAmplitudeMax -
-           SimulationConfig::AcceleratorContinuumAmplitudeMin) +
+      G4UniformRand() * (SimulationConfig::AcceleratorContinuumAmplitudeMax -
+                         SimulationConfig::AcceleratorContinuumAmplitudeMin) +
       SimulationConfig::AcceleratorContinuumAmplitudeMin;
-  
+
   // Randomize the number of peaks.
   const G4int numberOfPeaks =
       SimulationConfig::AcceleratorNumberOfPeaksMin +

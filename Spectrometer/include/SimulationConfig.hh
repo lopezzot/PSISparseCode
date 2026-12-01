@@ -86,6 +86,23 @@ constexpr G4double AcceleratorContinuumCutoff = 350.0 * MeV;
 
 constexpr G4int NumberOfPrimaryGammas = 10000;
 
+// --------------------------------------------------
+// Events for response matrix
+// -------------------------------------------------
+
+// Select the simulation mode
+constexpr G4bool UseMonoenergeticResponse = false;
+
+// Number of independent pulses at each energy
+constexpr G4int EventsPerMonoEnergy = 100;
+
+// Number of energy points
+constexpr G4int NumberOfResponseEnergies = NumberOfEnergyBins;
+
+// Total number of Geant4 events
+constexpr G4int TotalResponseEvents =
+    EventsPerMonoEnergy * NumberOfResponseEnergies;
+
 } // namespace SimulationConfig
 
 #endif
