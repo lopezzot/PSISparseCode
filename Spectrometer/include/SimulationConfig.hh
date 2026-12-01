@@ -94,7 +94,7 @@ constexpr G4int NumberOfPrimaryGammas = 10000;
 constexpr G4bool UseMonoenergeticResponse = true;
 
 // Number of independent pulses at each energy
-constexpr G4int EventsPerMonoEnergy = 10;
+constexpr G4int EventsPerMonoEnergy = 100;
 
 // Number of energy points
 constexpr G4int NumberOfResponseEnergies = NumberOfEnergyBins;

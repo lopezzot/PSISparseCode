@@ -11,4 +11,4 @@
 /run/printProgress 25
 
 # Run monoenergetic response simulations
-/run/beamOn 500
+/run/beamOn 5000
