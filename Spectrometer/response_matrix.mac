@@ -1,0 +1,14 @@
+# Initialize Geant4
+/run/initialize
+
+# Set verbosity
+/control/verbose 0
+/run/verbose 0
+/event/verbose 0
+/tracking/verbose 0
+
+# Print progress every 25 events
+/run/printProgress 25
+
+# Run monoenergetic response simulations
+/run/beamOn 500
