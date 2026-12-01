@@ -91,7 +91,7 @@ constexpr G4int NumberOfPrimaryGammas = 10000;
 // -------------------------------------------------
 
 // Select the simulation mode
-constexpr G4bool UseMonoenergeticResponse = true;
+constexpr G4bool UseMonoenergeticResponse = false;
 
 // Number of independent pulses at each energy
 constexpr G4int EventsPerMonoEnergy = 100;
