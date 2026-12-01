@@ -51,6 +51,7 @@ A simple Geant4 simulation needed to understand if a longitudinally segmented ca
    ```
 2. Check the output file create. Make sure it contains multiple events at the same energy in order to estimate fluctuations.
    ```sh
+   cd response_matrix
    python check_response_root.py
    ```
    Assumes the file `response_matrix.root` is in the same path.\
