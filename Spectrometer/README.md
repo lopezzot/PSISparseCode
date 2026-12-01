@@ -62,5 +62,6 @@ A simple Geant4 simulation needed to understand if a longitudinally segmented ca
    Uses as input `response_matrix.root` and generates `response_matrix_exctracted.root`.
 4. Compare energy profiles on the input spectra in `response_matrix.root` obtained with the response matrix and with Geant4.
    ```sh
-   python compare_response_to_original.py response_matrix_extracted.root response_matrix.root
+   python compare_response_to_original.py response_matrix_extracted.root layer_signals.root
    ```
+   Here `layer_signals.root` refers to the G4 output file from the non mono-energetic spectrum.
