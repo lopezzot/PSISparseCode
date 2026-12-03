@@ -65,3 +65,7 @@ A simple Geant4 simulation needed to understand if a longitudinally segmented ca
    python compare_response_to_original.py response_matrix_extracted.root layer_signals.root
    ```
    Here `layer_signals.root` refers to the G4 output file from the non mono-energetic spectrum.
+5. Run the Bayesian unfolding using `response_matrix_extracted.root` and a Geant4 output file `layer_signals.root` (hardcoded paths)
+   ```sh
+   root -l -q 'BayesianUnfolding.C+()'
+   ```
