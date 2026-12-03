@@ -10,3 +10,4 @@ Spectrometer/ml/plots_accelerator/*
 *.venv/
 *.txt
 */__pycache__/
+*.pdf
