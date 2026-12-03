@@ -66,6 +66,7 @@ with uproot.open(ROOT_FILE) as root_file:
 
     data = tree.arrays(
         [
+            "event",
             "layer_edep_MeV",
             "gamma_spectrum",
             "generated_mean_MeV",
@@ -85,6 +86,9 @@ X = np.stack(data["layer_edep_MeV"])
 
 # True incident gamma spectrum.
 Y_counts = np.stack(data["gamma_spectrum"])
+
+# Original Geant4 event identifiers
+event_ids = np.asarray(data["event"])
 
 # Normalize the spectrum to obtain a probability distribution.
 Y = Y_counts / Y_counts.sum(axis=1, keepdims=True)
@@ -108,20 +112,25 @@ print("Number of energy bins:", Y.shape[1])
 # Train / validation / test split
 # ============================================================
 
-X_train, X_temp, Y_train, Y_temp = train_test_split(
+# ============================================================
+# Train / validation / test split
+# ============================================================
+
+X_train, X_temp, Y_train, Y_temp, event_ids_train, event_ids_temp = train_test_split(
     X,
     Y,
+    event_ids,
     test_size=0.30,
     random_state=RANDOM_SEED,
 )
 
-X_val, X_test, Y_val, Y_test = train_test_split(
+X_val, X_test, Y_val, Y_test, event_ids_val, event_ids_test = train_test_split(
     X_temp,
     Y_temp,
+    event_ids_temp,
     test_size=0.50,
     random_state=RANDOM_SEED,
 )
-
 
 print()
 print("Dataset split:")
@@ -786,7 +795,8 @@ plt.figure(figsize=(8, 5))
 
 plt.hist(
     peak_error,
-    bins=30,
+    bins=100,
+    range=(-70, 50),
 )
 
 plt.axvline(
@@ -852,7 +862,7 @@ for plot_number, index in enumerate(plot_indices):
         energy_bins,
         Y_pred[index],
         where="mid",
-        label="Prediction",
+        label="ML prediction",
         linewidth=2,
     )
 
@@ -860,7 +870,7 @@ for plot_number, index in enumerate(plot_indices):
     plt.ylabel("Normalized counts")
 
     plt.title(
-        f"Test event {index} | "
+        f"Event {event_ids_test[index]} | "
         f"True mean = {true_mean[index]:.2f} MeV | "
         f"Predicted mean = {pred_mean[index]:.2f} MeV"
     )
@@ -872,7 +882,7 @@ for plot_number, index in enumerate(plot_indices):
 
     filename = os.path.join(
         PLOT_DIR,
-        f"spectrum_event_{plot_number + 1}.png",
+        f"spectrum_event_{event_ids_test[index]}.png",
     )
 
     plt.savefig(
@@ -997,7 +1007,8 @@ plt.figure(figsize=(8, 5))
 
 plt.hist(
     Hstar10_relative_error_percent,
-    bins=30,
+    bins=100,
+    range=(-2.0, 2.5),
 )
 
 plt.axvline(

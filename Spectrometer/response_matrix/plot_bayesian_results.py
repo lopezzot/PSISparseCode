@@ -545,8 +545,7 @@ def plot_peak_position(
     plt.close()
 
     plt.figure(figsize=(8, 5))
-    plt.hist(peak_error, bins=100)
-    plt.xlim(-70, 50)
+    plt.hist(peak_error, bins=100, range=(-70, 50))
     plt.axvline(
         0.0,
         linestyle="--",
@@ -640,8 +639,7 @@ def plot_dose_equivalent(
     relative_error_percent = relative_error * 100.0
 
     plt.figure(figsize=(8, 5))
-    plt.hist(relative_error_percent, bins=100)
-    plt.xlim(-2.0, 2.1)
+    plt.hist(relative_error_percent, bins=100, range=(-2.0, 2.5))
     plt.axvline(
         0.0,
         linestyle="--",
