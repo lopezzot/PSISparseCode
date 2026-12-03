@@ -20,6 +20,7 @@
 #include "TMatrixD.h"
 #include "TMatrixDSym.h"
 #include "TRandom3.h"
+#include "TStopwatch.h"
 #include "TString.h"
 #include "TTree.h"
 
@@ -445,7 +446,7 @@ void BayesianUnfolding() {
   const int thinning = 5;
 
   // Set to -1 to process all available pulses
-  const Long64_t maxEventsToProcess = 5;
+  const Long64_t maxEventsToProcess = 100;
 
   // Save plots for the first four pulses
   const Long64_t nEventsToPlot = 4;
@@ -459,6 +460,12 @@ void BayesianUnfolding() {
 
   // Reproducible random-number generator
   TRandom3 rng(123456);
+
+  double eventReconstructionTimeMs = 0.0;
+  double totalReconstructionTimeMs = 0.0;
+
+  Long64_t successfullyReconstructedEvents = 0;
+  TStopwatch eventTimer;
 
   // ------------------------------------------------------------------------
   // 2. Create the output ROOT file
@@ -518,6 +525,9 @@ void BayesianUnfolding() {
 
   resultTree.Branch("spectrum_q84", &outputSpectrumQ84);
 
+  resultTree.Branch("reconstruction_time_ms", &eventReconstructionTimeMs,
+                    "reconstruction_time_ms/D");
+
   // ------------------------------------------------------------------------
   // 4. Quantile calculation
   // ------------------------------------------------------------------------
@@ -558,6 +568,8 @@ void BayesianUnfolding() {
   // ========================================================================
 
   for (Long64_t ievt = 0; ievt < nEventsToProcess; ++ievt) {
+    // Start reconstruction timer
+    eventTimer.Start(kTRUE);
     std::cout << "\nProcessing event " << ievt + 1 << " / " << nEventsToProcess
               << std::endl;
 
@@ -713,6 +725,19 @@ void BayesianUnfolding() {
       spectrumQ84[j] = calculateQuantile(samplesByBin[j], 0.84);
     }
 
+    // ------------------------------------------------------------------------
+    // Measure reconstruction time
+    // ------------------------------------------------------------------------
+
+    eventReconstructionTimeMs = eventTimer.RealTime() * 1000.0;
+
+    // Update global timing statistics
+    totalReconstructionTimeMs += eventReconstructionTimeMs;
+
+    ++successfullyReconstructedEvents;
+
+    std::cout << "Reconstruction time: " << eventReconstructionTimeMs << " ms"
+              << std::endl;
     // --------------------------------------------------------------------
     // 11. Store the results for this event
     // --------------------------------------------------------------------
@@ -848,6 +873,23 @@ void BayesianUnfolding() {
     if ((ievt + 1) % 10 == 0) {
       std::cout << "Completed " << ievt + 1 << " events." << std::endl;
     }
+  }
+
+  std::cout << "Successfully reconstructed events: "
+            << successfullyReconstructedEvents << std::endl;
+
+  std::cout << "Total reconstruction time: "
+            << totalReconstructionTimeMs / 1000.0 << " s" << std::endl;
+
+  if (successfullyReconstructedEvents > 0) {
+    const double averageTime =
+        totalReconstructionTimeMs / successfullyReconstructedEvents;
+
+    std::cout << "Average reconstruction time per event: " << averageTime
+              << " ms" << std::endl;
+
+    std::cout << "Average reconstruction rate: " << 1000.0 / averageTime
+              << " events/s" << std::endl;
   }
 
   // ------------------------------------------------------------------------

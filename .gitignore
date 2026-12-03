@@ -3,6 +3,7 @@
 *build*/
 Spectrometer/*/*.png
 Spectrometer/ml/plots_accelerator/*
+Spectrometer/response_matrix/plots_bayesian/*
 *.root
 *.d
 *.so
