@@ -1,6 +1,7 @@
 import argparse
 import copy
 import os
+import time
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -66,6 +67,7 @@ with uproot.open(ROOT_FILE) as root_file:
 
     data = tree.arrays(
         [
+            "event",
             "layer_edep_MeV",
             "gamma_spectrum",
             "generated_mean_MeV",
@@ -85,6 +87,9 @@ X = np.stack(data["layer_edep_MeV"])
 
 # True incident gamma spectrum.
 Y_counts = np.stack(data["gamma_spectrum"])
+
+# Original Geant4 event identifiers
+event_ids = np.asarray(data["event"])
 
 # Normalize the spectrum to obtain a probability distribution.
 Y = Y_counts / Y_counts.sum(axis=1, keepdims=True)
@@ -108,20 +113,25 @@ print("Number of energy bins:", Y.shape[1])
 # Train / validation / test split
 # ============================================================
 
-X_train, X_temp, Y_train, Y_temp = train_test_split(
+# ============================================================
+# Train / validation / test split
+# ============================================================
+
+X_train, X_temp, Y_train, Y_temp, event_ids_train, event_ids_temp = train_test_split(
     X,
     Y,
+    event_ids,
     test_size=0.30,
     random_state=RANDOM_SEED,
 )
 
-X_val, X_test, Y_val, Y_test = train_test_split(
+X_val, X_test, Y_val, Y_test, event_ids_val, event_ids_test = train_test_split(
     X_temp,
     Y_temp,
+    event_ids_temp,
     test_size=0.50,
     random_state=RANDOM_SEED,
 )
-
 
 print()
 print("Dataset split:")
@@ -349,30 +359,105 @@ print()
 print(f"Training history saved in: {loss_plot_filename}")
 
 # ============================================================
-# Test
+# Test and inference timing
 # ============================================================
 
 model.eval()
 
+# Warm up the model before measuring inference latency.
 with torch.no_grad():
-    test_logits = model(X_test)  # get predicted output
+    warmup_input = X_test[:1]
 
-    # transform predicted output in a spectrum
-    test_prediction = torch.softmax(
-        test_logits,
-        dim=1,
-    )
+    for _ in range(10):
+        _ = torch.softmax(model(warmup_input), dim=1)
 
-    # calculate test MSE
+    inference_time_ms = np.empty(len(X_test), dtype=float)
+    test_predictions = []
+
+    # Measure inference time for each pulse individually.
+    for event_index in range(len(X_test)):
+        event_input = X_test[event_index : event_index + 1]
+
+        start_time = time.perf_counter()
+
+        event_logits = model(event_input)
+        event_prediction = torch.softmax(event_logits, dim=1)
+
+        elapsed_time = time.perf_counter() - start_time
+
+        inference_time_ms[event_index] = elapsed_time * 1000.0
+
+        test_predictions.append(event_prediction)
+
+    test_prediction = torch.cat(test_predictions, dim=0)
+
     test_loss = loss_function(
         test_prediction,
         Y_test,
     )
 
-
 print()
 print("Final test MSE:", test_loss.item())
 
+# ============================================================
+# Neural-network inference timing plot
+# ============================================================
+
+mean_inference_time = np.mean(inference_time_ms)
+median_inference_time = np.median(inference_time_ms)
+
+print()
+print("Neural-network inference time:")
+print(f"  Mean: {mean_inference_time:.4f} ms/event")
+print(f"  Median: {median_inference_time:.4f} ms/event")
+
+if mean_inference_time > 0:
+    print(f"  Inference rate: {1000.0 / mean_inference_time:.2f} events/s")
+
+plt.figure(figsize=(8, 5))
+
+plt.hist(
+    inference_time_ms,
+    bins=30,
+)
+
+plt.axvline(
+    mean_inference_time,
+    linestyle="--",
+    linewidth=2,
+    label=f"Mean = {mean_inference_time:.4f} ms",
+)
+
+plt.axvline(
+    median_inference_time,
+    linestyle=":",
+    linewidth=2,
+    label=f"Median = {median_inference_time:.4f} ms",
+)
+
+plt.xlabel("Inference time per event [ms]")
+plt.ylabel("Number of test events")
+plt.title("Distribution of neural-network inference times")
+
+plt.legend()
+plt.grid(True, alpha=0.3)
+
+plt.tight_layout()
+
+inference_time_filename = os.path.join(
+    PLOT_DIR,
+    "inference_time_per_event.png",
+)
+
+plt.savefig(
+    inference_time_filename,
+    dpi=200,
+    bbox_inches="tight",
+)
+
+plt.close()
+
+print(f"Inference-time plot saved in: {inference_time_filename}")
 
 # ============================================================
 # Convert predictions back to NumPy
@@ -786,7 +871,8 @@ plt.figure(figsize=(8, 5))
 
 plt.hist(
     peak_error,
-    bins=30,
+    bins=100,
+    range=(-70, 50),
 )
 
 plt.axvline(
@@ -852,7 +938,7 @@ for plot_number, index in enumerate(plot_indices):
         energy_bins,
         Y_pred[index],
         where="mid",
-        label="Prediction",
+        label="ML prediction",
         linewidth=2,
     )
 
@@ -860,7 +946,7 @@ for plot_number, index in enumerate(plot_indices):
     plt.ylabel("Normalized counts")
 
     plt.title(
-        f"Test event {index} | "
+        f"Event {event_ids_test[index]} | "
         f"True mean = {true_mean[index]:.2f} MeV | "
         f"Predicted mean = {pred_mean[index]:.2f} MeV"
     )
@@ -872,7 +958,7 @@ for plot_number, index in enumerate(plot_indices):
 
     filename = os.path.join(
         PLOT_DIR,
-        f"spectrum_event_{plot_number + 1}.png",
+        f"spectrum_event_{event_ids_test[index]}.png",
     )
 
     plt.savefig(
@@ -997,7 +1083,8 @@ plt.figure(figsize=(8, 5))
 
 plt.hist(
     Hstar10_relative_error_percent,
-    bins=30,
+    bins=100,
+    range=(-2.0, 2.5),
 )
 
 plt.axvline(

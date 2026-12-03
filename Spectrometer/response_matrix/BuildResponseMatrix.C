@@ -47,6 +47,8 @@
 #include <string>
 #include <vector>
 
+#include "TCanvas.h"
+#include "TColor.h"
 #include "TFile.h"
 #include "TH1D.h"
 #include "TH2D.h"
@@ -54,6 +56,7 @@
 #include "TMatrixDSym.h"
 #include "TNamed.h"
 #include "TString.h"
+#include "TStyle.h"
 #include "TTree.h"
 #include "TTreeReader.h"
 #include "TTreeReaderValue.h"
@@ -326,11 +329,10 @@ void BuildResponseMatrix(
   //                        / number of incident primary photons.
   // Units: MeV deposited per incident gamma.
   // The TH2D x-axis is incident energy; the y-axis is detector layer.
-  TH2D hResponse(
-      "response_matrix_MeV_per_gamma",
-      "Mean detector response;Incident #gamma energy [MeV];Detector layer",
-      kNumberOfEnergyBins, kEnergyMinMeV, kEnergyMaxMeV, kNumberOfLayers, 0.5,
-      kNumberOfLayers + 0.5);
+  TH2D hResponse("response_matrix_MeV_per_gamma",
+                 "Response matrix;Incident #gamma energy [MeV];Detector layer",
+                 kNumberOfEnergyBins, kEnergyMinMeV, kEnergyMaxMeV,
+                 kNumberOfLayers, 0.5, kNumberOfLayers + 0.5);
 
   // Store the mean total deposition per 10000-gamma pulse as well. This is
   // useful for direct comparison with the original mixed-spectrum pulses.
@@ -426,6 +428,61 @@ void BuildResponseMatrix(
   hEventsPerEnergy.Write();
   responseMatrix.Write("R_layer_energy_MeV_per_gamma");
   meanPulseMatrix.Write("mean_pulse_deposition_layer_energy_MeV");
+
+  // ========================================================================
+  // Create and save the response matrix visualization
+  // ========================================================================
+
+  // Disable the statistics box
+  gStyle->SetOptStat(0);
+
+  // Set the color palette
+  gStyle->SetPalette(kBird);
+
+  // Increase the number of color levels
+  hResponse.SetContour(100);
+
+  // Set axis titles
+  hResponse.GetXaxis()->SetTitle("Incident photon energy [MeV]");
+  hResponse.GetYaxis()->SetTitle("Detector layer");
+  hResponse.GetZaxis()->SetTitle(
+      "Mean deposited energy per incident gamma [MeV]");
+
+  // Improve axis formatting
+  hResponse.GetXaxis()->SetTitleSize(0.045);
+  hResponse.GetYaxis()->SetTitleSize(0.045);
+  hResponse.GetZaxis()->SetTitleSize(0.040);
+
+  hResponse.GetXaxis()->SetLabelSize(0.040);
+  hResponse.GetYaxis()->SetLabelSize(0.040);
+  hResponse.GetZaxis()->SetLabelSize(0.035);
+
+  hResponse.GetZaxis()->SetTitleOffset(1.25);
+
+  // Create canvas
+  TCanvas responseCanvas("responseCanvas", "Geant4 detector response matrix",
+                         1200, 850);
+
+  // Adjust canvas margins to make room for the color scale
+  responseCanvas.SetLeftMargin(0.12);
+  responseCanvas.SetRightMargin(0.16);
+  responseCanvas.SetBottomMargin(0.12);
+  responseCanvas.SetTopMargin(0.08);
+
+  // Draw the response matrix with a numerical color scale
+  hResponse.Draw("COLZ");
+
+  // Update canvas
+  responseCanvas.Modified();
+  responseCanvas.Update();
+
+  // Save publication-quality figures
+  responseCanvas.SaveAs("response_matrix_MeV_per_gamma.png");
+  responseCanvas.SaveAs("response_matrix_MeV_per_gamma.pdf");
+
+  // Also save the canvas inside the ROOT file
+  outputFile->cd();
+  responseCanvas.Write("response_matrix_canvas");
 
   // Store numerical metadata as TNamed strings instead of TParameter.
   // This avoids an unnecessary TParameter.h -> Riostream.h ->
