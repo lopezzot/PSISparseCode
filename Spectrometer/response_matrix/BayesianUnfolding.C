@@ -440,7 +440,7 @@ void BayesianUnfolding() {
   // 1. MCMC configuration
   // ------------------------------------------------------------------------
 
-  const int nIterations = 10000;
+  const int nIterations = 50000;
   const int nBurnIn = 2500;
   const int thinning = 5;
 
