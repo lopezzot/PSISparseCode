@@ -281,12 +281,23 @@ def load_bayesian_results(root_path, tree_name):
                     "Branch 'reconstruction_time_ms' has a different number "
                     "of entries than the event branch."
                 )
-            if not np.all(np.isfinite(reconstruction_time_ms)):
-                raise ValueError(
-                    "Branch 'reconstruction_time_ms' contains non-finite values."
+
+            valid_times = np.isfinite(reconstruction_time_ms) & (
+                reconstruction_time_ms > 0.0
+            )
+            invalid_count = np.count_nonzero(~valid_times)
+
+            if invalid_count > 0:
+                invalid_events = event_ids[~valid_times]
+                print(
+                    f"Warning: excluding {invalid_count} invalid reconstruction time(s). "
+                    f"Event ID(s): {invalid_events.tolist()}"
                 )
-            if np.any(reconstruction_time_ms <= 0.0):
-                raise ValueError("Reconstruction times must be strictly positive.")
+
+            reconstruction_time_ms = reconstruction_time_ms[valid_times]
+
+            if reconstruction_time_ms.size == 0:
+                raise ValueError("No valid reconstruction times available.")
 
     if len(event_ids) != len(truth) or len(truth) != len(prediction):
         raise ValueError(
