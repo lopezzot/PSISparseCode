@@ -129,16 +129,20 @@ void BayesianUnfolding() {
   // ROOT branches
   Int_t nPrimary = 0;
 
+  Int_t geant4EventID = -1;
+
   std::vector<double> *layerEdep = nullptr;
   std::vector<double> *gammaSpectrum = nullptr;
 
   tree->SetBranchAddress("n_primary_gammas", &nPrimary);
   tree->SetBranchAddress("layer_edep_MeV", &layerEdep);
   tree->SetBranchAddress("gamma_spectrum", &gammaSpectrum);
+  tree->SetBranchAddress("event", &geant4EventID);
 
   // Store all observed profiles and their true spectra
   std::vector<std::vector<double>> observedProfiles;
   std::vector<std::vector<double>> trueSpectra;
+  std::vector<Long64_t> originalEventIDs;
 
   const Long64_t nPulses = tree->GetEntries();
 
@@ -179,6 +183,8 @@ void BayesianUnfolding() {
     }
 
     trueSpectra.push_back(std::move(truth));
+    // Store the original Geant4 event ID
+    originalEventIDs.push_back(geant4EventID);
   }
 
   std::cout << "Loaded pulses: " << observedProfiles.size() << std::endl;
@@ -742,7 +748,7 @@ void BayesianUnfolding() {
     // 11. Store the results for this event
     // --------------------------------------------------------------------
 
-    eventIndex = ievt;
+    eventIndex = originalEventIDs[ievt];
 
     outputTruthSpectrum = trueSpectra[ievt];
     outputRecoSpectrum = meanSpectrum;
