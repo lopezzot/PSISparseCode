@@ -71,6 +71,6 @@ A simple Geant4 simulation needed to understand if a longitudinally segmented ca
    ```
 6. Plot results from Bayesian unfolding.
    ```sh
-   python plot_bayesian_results.py --input BayesianUnfolding_results.root --output-dir plots_bayesian --events 0 2 15 25
+   python plot_bayesian_results.py --input BayesianUnfolding_results.root --output-dir plots_bayesian --events 210 1900 997 1704
    ```
-   `--events` let the user select for which events to plot the reconstructed spectrum.
+   `--events` let the user select for which events to plot the reconstructed spectrum (`210 1900 997 1704` are used in the publication).
