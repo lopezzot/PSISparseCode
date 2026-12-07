@@ -4,6 +4,8 @@
 Spectrometer/*/*.png
 Spectrometer/ml/plots_accelerator/*
 Spectrometer/response_matrix/plots_bayesian/*
+Spectrometer/*/*tmp*
+Spectrometer/*/*old*
 *.root
 *.d
 *.so

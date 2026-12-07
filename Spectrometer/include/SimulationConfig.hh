@@ -87,6 +87,23 @@ constexpr G4double AcceleratorContinuumCutoff = 350.0 * MeV;
 constexpr G4int NumberOfPrimaryGammas = 10000;
 
 // --------------------------------------------------
+// Variable primary photon multiplicity
+// --------------------------------------------------
+
+// Enable event-by-event variation of the photon multiplicity.
+constexpr G4bool UseVariablePrimaryMultiplicity = true;
+
+// Uniform integer range for the accelerator-spectrum simulation.
+constexpr G4int MinPrimaryGammas = 1000;
+constexpr G4int MaxPrimaryGammas = 10000;
+
+static_assert(MinPrimaryGammas > 0,
+              "Minimum primary photon multiplicity must be positive.");
+
+static_assert(MaxPrimaryGammas >= MinPrimaryGammas,
+              "Maximum primary multiplicity must be >= minimum.");
+
+// --------------------------------------------------
 // Events for response matrix
 // -------------------------------------------------
 

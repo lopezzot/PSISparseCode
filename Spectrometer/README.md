@@ -25,6 +25,12 @@ A simple Geant4 simulation needed to understand if a longitudinally segmented ca
    cd analysis
    root -l 'check_dataset.C("path-to/layer_signals.root")'
    ```
+Optional. The variabile
+   ```c++
+   constexpr G4bool UseVariablePrimaryMultiplicity = true;
+   ```
+   let the number of primary photons per event being uniformly sampled in its range.
+   To have a fixed number of gammas per event set it to `false`.
 
 ## Run the ML reconstruction
 1. Create a python venv
