@@ -37,7 +37,7 @@ void BayesianUnfolding() {
   const int nBins = 50;
 
   // Select the photon multiplicity inference mode.
-  const bool inferPhotonMultiplicity = false;
+  const bool inferPhotonMultiplicity = true;
 
   // Fixed photon multiplicity used in fixed-inference mode.
   const int fixedPhotonCount = 10000;
@@ -120,8 +120,12 @@ void BayesianUnfolding() {
   // Load original dataset
   // ------------------------------------------------------------------------
 
+  // events with fixed number of gammas
+  // std::unique_ptr<TFile> dataFile(
+  //    TFile::Open("../ml/layer_signals.root", "READ"));
+  // events with changing number of gammas
   std::unique_ptr<TFile> dataFile(
-      TFile::Open("../ml/layer_signals.root", "READ"));
+      TFile::Open("../ml/layer_signals_wchanginggammas.root", "READ"));
 
   if (!dataFile || dataFile->IsZombie()) {
     std::cerr << "Cannot open original dataset." << std::endl;
