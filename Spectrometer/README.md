@@ -40,10 +40,17 @@ Optional. The variabile
    source .venv/bin/activate
    pip install -r requirements.txt
    ```
-2. Train the net
+2. Train the net (spectrum and number of photons inference)
+   ```sh
+    python train_acceleratorspectrum_gammas.py --input layer_signals_wchanginggammas.root --events 0 1 2 3
+   ```
+   input file must contain events with a changing number of photons per event.
+   `--events` selects the event numbers for which a spectrum plot is created.
+2. Train the net (spectrum inference only)
    ```sh
    python3 train_acceleratorspectrum.py --input input_file.root
    ```
+   input file must contain events with a fixed number of gammas per event.
 
 ## Build the response matrix and apply bayesian unfolding
 1. The first step is to simulate mono-energetic photon pulses needed to build the response matrix.
