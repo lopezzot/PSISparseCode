@@ -858,7 +858,7 @@ plt.close()
 # Relative photon-count error distribution.
 N_gamma_relative_error_percent = N_gamma_relative_error * 100.0
 plt.figure(figsize=(8, 5))
-plt.hist(N_gamma_relative_error_percent, bins=100)
+plt.hist(N_gamma_relative_error_percent, bins=80)
 plt.axvline(
     0.0,
     linestyle="--",

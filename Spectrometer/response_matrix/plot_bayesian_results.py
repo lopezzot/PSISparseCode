@@ -801,7 +801,7 @@ def plot_photon_multiplicity(
 
     # Relative residual in percent.
     fig, ax = plt.subplots(figsize=(8, 5))
-    ax.hist(relative_error_percent, bins=80)
+    ax.hist(relative_error_percent, bins=80, range=(-25, 55))
     ax.axvline(
         0.0,
         linestyle="--",
@@ -916,7 +916,7 @@ def plot_dose_equivalent(
     relative_error_percent = relative_error * 100.0
 
     plt.figure(figsize=(8, 5))
-    plt.hist(relative_error_percent, bins=100)
+    plt.hist(relative_error_percent, bins=100, range=(-25, 55))
     plt.axvline(
         0.0,
         linestyle="--",

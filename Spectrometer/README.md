@@ -42,7 +42,7 @@ Optional. The variabile
    ```
 2. Train the net (spectrum and number of photons inference)
    ```sh
-    python train_acceleratorspectrum_gammas.py --input layer_signals_wchanginggammas.root --events 0 1 2 3
+    python train_acceleratorspectrum_gammas.py --input layer_signals_wchanginggammas.root --events 0 1 4 8
    ```
    input file must contain events with a changing number of photons per event.
    `--events` selects the event numbers for which a spectrum plot is created.
@@ -89,6 +89,6 @@ Optional. The variabile
    ```
 6. Plot results from Bayesian unfolding.
    ```sh
-   python plot_bayesian_results.py --input BayesianUnfolding_results.root --output-dir plots_bayesian --events 210 1900 997 1704
+   python plot_bayesian_results.py --input BayesianUnfolding_results.root --output-dir plots_bayesian --events 0 1 4 8
    ```
-   `--events` let the user select for which events to plot the reconstructed spectrum (`210 1900 997 1704` are used in the publication).
+   `--events` let the user select for which events to plot the reconstructed spectrum.
