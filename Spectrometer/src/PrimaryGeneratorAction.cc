@@ -10,6 +10,7 @@
 #include "G4ParticleGun.hh"
 #include "G4SystemOfUnits.hh"
 #include "G4ThreeVector.hh"
+#include "Randomize.hh"
 
 PrimaryGeneratorAction::PrimaryGeneratorAction(
     const DetectorConstruction *detector, EventAction *eventAction)
@@ -81,8 +82,19 @@ void PrimaryGeneratorAction::GeneratePrimaries(G4Event *event) {
   // Original accelerator-spectrum simulation
   fParticleGun->SetNumberOfParticles(1);
 
-  const auto energies = fSpectrumGenerator->GenerateGammaEnergies(
-      SimulationConfig::NumberOfPrimaryGammas);
+  // Determine the photon multiplicity for this event.
+  G4int nGammas = SimulationConfig::NumberOfPrimaryGammas;
+
+  if (SimulationConfig::UseVariablePrimaryMultiplicity) {
+    const G4int multiplicityRange = SimulationConfig::MaxPrimaryGammas -
+                                    SimulationConfig::MinPrimaryGammas + 1;
+
+    nGammas = SimulationConfig::MinPrimaryGammas +
+              static_cast<G4int>(G4UniformRand() * multiplicityRange);
+  }
+
+  // Generate photon energies independently of the selected multiplicity.
+  const auto energies = fSpectrumGenerator->GenerateGammaEnergies(nGammas);
 
   fEventAction->SetGeneratedSpectrumParameters(
       fSpectrumGenerator->GetLastMean(), fSpectrumGenerator->GetLastSigma());
