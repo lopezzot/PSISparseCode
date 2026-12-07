@@ -75,6 +75,11 @@ Optional. The variabile
    ```sh
    root -l -q 'BayesianUnfolding.C+()'
    ```
+   The BayesianUnfolding inference is twofold: it can estimate the number of photons per event, or assume a fixed number of
+   photons per event. The inference is selectable with
+   ```cpp
+   const bool inferPhotonMultiplicity = false;
+   ```
 6. Plot results from Bayesian unfolding.
    ```sh
    python plot_bayesian_results.py --input BayesianUnfolding_results.root --output-dir plots_bayesian --events 210 1900 997 1704

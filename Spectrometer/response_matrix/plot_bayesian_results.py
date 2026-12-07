@@ -167,7 +167,11 @@ def parse_arguments():
         "--photons",
         type=int,
         default=N_PRIMARY_GAMMAS,
-        help=f"Number of primary photons per pulse (default: {N_PRIMARY_GAMMAS}).",
+        help=(
+            "Fixed number of primary photons per pulse. Used for legacy ROOT files "
+            "or when multiplicity inference is disabled (default: "
+            f"{N_PRIMARY_GAMMAS})."
+        ),
     )
     parser.add_argument(
         "--area-cm2",
@@ -228,6 +232,9 @@ def load_bayesian_results(root_path, tree_name):
         timing_branch_available = "reconstruction_time_ms" in available_branches
         q16_available = "spectrum_q16" in available_branches
         q84_available = "spectrum_q84" in available_branches
+        multiplicity_flag_available = (
+            "multiplicity_inference_enabled" in available_branches
+        )
 
         if q16_available != q84_available:
             raise KeyError(
@@ -235,11 +242,35 @@ def load_bayesian_results(root_path, tree_name):
                 "'spectrum_q84' branches to plot 68% credible intervals."
             )
 
+        multiplicity_branches = [
+            "truth_n_primary_gammas",
+            "mean_n_primary_gammas",
+            "n_primary_gammas_q16",
+            "n_primary_gammas_q84",
+        ]
+        available_multiplicity_branches = [
+            name for name in multiplicity_branches if name in available_branches
+        ]
+        if available_multiplicity_branches and (
+            len(available_multiplicity_branches) != len(multiplicity_branches)
+        ):
+            missing_multiplicity = [
+                name for name in multiplicity_branches if name not in available_branches
+            ]
+            raise KeyError(
+                "The ROOT file contains an incomplete set of photon-multiplicity "
+                "branches. Missing: " + ", ".join(missing_multiplicity)
+            )
+
         branches_to_read = list(required_branches)
         if timing_branch_available:
             branches_to_read.append("reconstruction_time_ms")
         if q16_available:
             branches_to_read.extend(["spectrum_q16", "spectrum_q84"])
+        if multiplicity_flag_available:
+            branches_to_read.append("multiplicity_inference_enabled")
+        if available_multiplicity_branches:
+            branches_to_read.extend(multiplicity_branches)
 
         arrays = tree.arrays(branches_to_read, library="ak")
 
@@ -265,6 +296,110 @@ def load_bayesian_results(root_path, tree_name):
             if np.any(spectrum_q16 > spectrum_q84):
                 raise ValueError(
                     "At least one lower 68% quantile exceeds its upper quantile."
+                )
+
+        # Determine whether the ROOT file was produced with multiplicity inference enabled.
+        multiplicity_inference_enabled = False
+        if multiplicity_flag_available:
+            multiplicity_flags = np.asarray(
+                ak.to_list(arrays["multiplicity_inference_enabled"]), dtype=np.int64
+            )
+            if multiplicity_flags.ndim != 1 or len(multiplicity_flags) != len(
+                event_ids
+            ):
+                raise ValueError(
+                    "Branch 'multiplicity_inference_enabled' must have one value per event."
+                )
+            if np.any((multiplicity_flags != 0) & (multiplicity_flags != 1)):
+                raise ValueError(
+                    "Branch 'multiplicity_inference_enabled' must contain only 0 or 1."
+                )
+            if multiplicity_flags.size and np.any(
+                multiplicity_flags != multiplicity_flags[0]
+            ):
+                raise ValueError(
+                    "The multiplicity-inference flag is not constant across events."
+                )
+            multiplicity_inference_enabled = (
+                bool(multiplicity_flags[0]) if multiplicity_flags.size else False
+            )
+
+        true_n_primary_gammas = None
+        mean_n_primary_gammas = None
+        n_primary_gammas_q16 = None
+        n_primary_gammas_q84 = None
+
+        if multiplicity_inference_enabled:
+            missing_multiplicity = [
+                name for name in multiplicity_branches if name not in available_branches
+            ]
+            if missing_multiplicity:
+                raise KeyError(
+                    "Multiplicity inference is marked as enabled, but the ROOT file "
+                    "is missing: " + ", ".join(missing_multiplicity)
+                )
+
+        # The true event multiplicity is also useful for dose validation when
+        # the reconstruction itself assumes a fixed photon count.
+        if "truth_n_primary_gammas" in available_branches:
+            true_n_primary_gammas = np.asarray(
+                ak.to_list(arrays["truth_n_primary_gammas"]), dtype=float
+            )
+            if true_n_primary_gammas.ndim != 1 or len(true_n_primary_gammas) != len(
+                event_ids
+            ):
+                raise ValueError(
+                    "Branch 'truth_n_primary_gammas' must have one value per event."
+                )
+            if not np.all(np.isfinite(true_n_primary_gammas)) or np.any(
+                true_n_primary_gammas <= 0.0
+            ):
+                raise ValueError(
+                    "Branch 'truth_n_primary_gammas' must contain finite positive counts."
+                )
+            if not np.allclose(
+                true_n_primary_gammas,
+                np.rint(true_n_primary_gammas),
+                rtol=0.0,
+                atol=1.0e-8,
+            ):
+                raise ValueError(
+                    "Branch 'truth_n_primary_gammas' must contain integer counts."
+                )
+
+        if multiplicity_inference_enabled:
+            mean_n_primary_gammas = np.asarray(
+                ak.to_list(arrays["mean_n_primary_gammas"]), dtype=float
+            )
+            n_primary_gammas_q16 = np.asarray(
+                ak.to_list(arrays["n_primary_gammas_q16"]), dtype=float
+            )
+            n_primary_gammas_q84 = np.asarray(
+                ak.to_list(arrays["n_primary_gammas_q84"]), dtype=float
+            )
+
+            multiplicity_arrays = {
+                "mean_n_primary_gammas": mean_n_primary_gammas,
+                "n_primary_gammas_q16": n_primary_gammas_q16,
+                "n_primary_gammas_q84": n_primary_gammas_q84,
+            }
+            for branch_name, values in multiplicity_arrays.items():
+                if values.ndim != 1 or len(values) != len(event_ids):
+                    raise ValueError(
+                        f"Branch '{branch_name}' must have one value per event."
+                    )
+                if not np.all(np.isfinite(values)):
+                    raise ValueError(
+                        f"Branch '{branch_name}' contains non-finite values."
+                    )
+                if np.any(values <= 0.0):
+                    raise ValueError(
+                        f"Branch '{branch_name}' must contain positive values."
+                    )
+
+            if np.any(n_primary_gammas_q16 > n_primary_gammas_q84):
+                raise ValueError(
+                    "At least one lower photon-multiplicity quantile exceeds its upper quantile."
                 )
 
         reconstruction_time_ms = None
@@ -317,14 +452,19 @@ def load_bayesian_results(root_path, tree_name):
             "At least one reconstructed spectrum is not normalized to unity."
         )
 
-    return (
-        event_ids,
-        truth,
-        prediction,
-        spectrum_q16,
-        spectrum_q84,
-        reconstruction_time_ms,
-    )
+    return {
+        "event_ids": event_ids,
+        "truth": truth,
+        "prediction": prediction,
+        "spectrum_q16": spectrum_q16,
+        "spectrum_q84": spectrum_q84,
+        "reconstruction_time_ms": reconstruction_time_ms,
+        "multiplicity_inference_enabled": multiplicity_inference_enabled,
+        "true_n_primary_gammas": true_n_primary_gammas,
+        "mean_n_primary_gammas": mean_n_primary_gammas,
+        "n_primary_gammas_q16": n_primary_gammas_q16,
+        "n_primary_gammas_q84": n_primary_gammas_q84,
+    }
 
 
 # ============================================================
@@ -343,8 +483,17 @@ def find_spectral_peak(spectrum, energy_bins, min_energy_mev=PEAK_MIN_ENERGY_MEV
 
 
 def calculate_dose_equivalent(spectra, conversion_factor_bins, n_photons, area_cm2):
-    """Fold normalized spectra with fluence-to-H*(10) coefficients."""
-    fluence = n_photons * spectra / area_cm2
+    """Fold normalized spectra and event-wise photon counts with H*(10) coefficients."""
+    photon_counts = np.asarray(n_photons, dtype=float)
+    if photon_counts.ndim == 0:
+        photon_counts = np.full(len(spectra), float(photon_counts))
+    if photon_counts.ndim != 1 or len(photon_counts) != len(spectra):
+        raise ValueError(
+            "Photon counts must be a scalar or contain one value per event."
+        )
+    if not np.all(np.isfinite(photon_counts)) or np.any(photon_counts <= 0.0):
+        raise ValueError("Photon counts must be finite and positive.")
+    fluence = photon_counts[:, None] * spectra / area_cm2
     return np.sum(fluence * conversion_factor_bins[None, :], axis=1)
 
 
@@ -577,6 +726,123 @@ def plot_peak_position(
     plt.close()
 
 
+def plot_photon_multiplicity(
+    event_ids,
+    true_n_primary_gammas,
+    mean_n_primary_gammas,
+    q16_n_primary_gammas,
+    q84_n_primary_gammas,
+    output_dir,
+):
+    """Plot true versus inferred photon multiplicity and its residuals."""
+    error = mean_n_primary_gammas - true_n_primary_gammas
+    relative_error_percent = 100.0 * error / true_n_primary_gammas
+
+    min_count = float(min(np.min(true_n_primary_gammas), np.min(mean_n_primary_gammas)))
+    max_count = float(max(np.max(true_n_primary_gammas), np.max(mean_n_primary_gammas)))
+    margin = max(100.0, 0.05 * (max_count - min_count))
+    plot_min = max(0.0, min_count - margin)
+    plot_max = max_count + margin
+
+    # True versus posterior-mean photon multiplicity.
+    fig, ax = plt.subplots(figsize=(7, 7))
+    ax.vlines(
+        true_n_primary_gammas,
+        q16_n_primary_gammas,
+        q84_n_primary_gammas,
+        alpha=0.25,
+        linewidth=0.8,
+        label="68% credible intervals",
+    )
+    ax.scatter(
+        true_n_primary_gammas,
+        mean_n_primary_gammas,
+        alpha=0.5,
+        label="Posterior means",
+        zorder=3,
+    )
+    ax.plot(
+        [plot_min, plot_max],
+        [plot_min, plot_max],
+        linestyle="--",
+        linewidth=2,
+        label="Ideal reconstruction",
+    )
+    ax.set_xlim(plot_min, plot_max)
+    ax.set_ylim(plot_min, plot_max)
+    ax.set_xlabel("True number of primary gamma rays")
+    ax.set_ylabel("Posterior mean number of primary gamma rays")
+    ax.set_title("True vs inferred photon multiplicity")
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    filename = os.path.join(output_dir, "n_primary_gammas_true_vs_predicted.png")
+    fig.savefig(filename, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+    # Absolute residual in number of primary gamma rays.
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.hist(error, bins=60)
+    ax.axvline(
+        0.0,
+        linestyle="--",
+        linewidth=2,
+        label="Zero error",
+    )
+    ax.set_xlabel("Inferred - true number of primary gamma rays")
+    ax.set_ylabel("Number of events")
+    ax.set_title("Photon-multiplicity reconstruction errors")
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    filename = os.path.join(output_dir, "n_primary_gammas_error_histogram.png")
+    fig.savefig(filename, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+    # Relative residual in percent.
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.hist(relative_error_percent, bins=80)
+    ax.axvline(
+        0.0,
+        linestyle="--",
+        linewidth=2,
+        label="Zero error",
+    )
+    ax.set_xlabel("Relative photon-multiplicity error [%]")
+    ax.set_ylabel("Number of events")
+    ax.set_title("Relative photon-multiplicity reconstruction errors")
+    ax.legend()
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    filename = os.path.join(output_dir, "n_primary_gammas_relative_error_histogram.png")
+    fig.savefig(filename, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+    # Check whether the central 68% posterior intervals contain the true count.
+    covered = (true_n_primary_gammas >= q16_n_primary_gammas) & (
+        true_n_primary_gammas <= q84_n_primary_gammas
+    )
+    coverage = float(np.mean(covered))
+    interval_width = q84_n_primary_gammas - q16_n_primary_gammas
+
+    print("\nPhoton multiplicity reconstruction:")
+    print("  Mean true number of primary gamma rays:", np.mean(true_n_primary_gammas))
+    print(
+        "  Mean inferred number of primary gamma rays:", np.mean(mean_n_primary_gammas)
+    )
+    print("  Mean error:", np.mean(error), "gamma rays")
+    print("  Mean absolute error:", np.mean(np.abs(error)), "gamma rays")
+    print("  RMSE:", np.sqrt(np.mean(error**2)), "gamma rays")
+    print(
+        "  Mean absolute relative error:", np.mean(np.abs(relative_error_percent)), "%"
+    )
+    print("  Mean 68% interval width:", np.mean(interval_width), "gamma rays")
+    print("  68% interval coverage:", 100.0 * coverage, "%")
+    print("  Multiplicity plots saved in:", output_dir)
+
+    return error, relative_error_percent, coverage
+
+
 def plot_dose_equivalent(
     true_hstar10,
     predicted_hstar10,
@@ -650,7 +916,7 @@ def plot_dose_equivalent(
     relative_error_percent = relative_error * 100.0
 
     plt.figure(figsize=(8, 5))
-    plt.hist(relative_error_percent, bins=100, range=(-2.0, 2.5))
+    plt.hist(relative_error_percent, bins=100)
     plt.axvline(
         0.0,
         linestyle="--",
@@ -748,14 +1014,18 @@ def main():
 
     os.makedirs(args.output_dir, exist_ok=True)
 
-    (
-        event_ids,
-        truth,
-        prediction,
-        spectrum_q16,
-        spectrum_q84,
-        reconstruction_time_ms,
-    ) = load_bayesian_results(args.input, args.tree)
+    results = load_bayesian_results(args.input, args.tree)
+    event_ids = results["event_ids"]
+    truth = results["truth"]
+    prediction = results["prediction"]
+    spectrum_q16 = results["spectrum_q16"]
+    spectrum_q84 = results["spectrum_q84"]
+    reconstruction_time_ms = results["reconstruction_time_ms"]
+    multiplicity_inference_enabled = results["multiplicity_inference_enabled"]
+    true_n_primary_gammas = results["true_n_primary_gammas"]
+    mean_n_primary_gammas = results["mean_n_primary_gammas"]
+    n_primary_gammas_q16 = results["n_primary_gammas_q16"]
+    n_primary_gammas_q84 = results["n_primary_gammas_q84"]
 
     n_events = len(event_ids)
     bin_width = (ENERGY_MAX - ENERGY_MIN) / N_BINS
@@ -766,6 +1036,10 @@ def main():
     print("  Number of reconstructed events:", n_events)
     print("  Number of energy bins:", N_BINS)
     print("  Energy range:", f"{ENERGY_MIN}--{ENERGY_MAX} MeV")
+    print(
+        "  Photon-multiplicity inference:",
+        "enabled" if multiplicity_inference_enabled else "disabled",
+    )
 
     if n_events < 100:
         print(
@@ -848,6 +1122,45 @@ def main():
         args.output_dir,
     )
 
+    if multiplicity_inference_enabled:
+        multiplicity_error, multiplicity_relative_error, multiplicity_coverage = (
+            plot_photon_multiplicity(
+                event_ids,
+                true_n_primary_gammas,
+                mean_n_primary_gammas,
+                n_primary_gammas_q16,
+                n_primary_gammas_q84,
+                args.output_dir,
+            )
+        )
+        dose_true_photon_counts = true_n_primary_gammas
+        dose_predicted_photon_counts = mean_n_primary_gammas
+        print("\nH*(10) will use event-wise true and inferred photon multiplicities.")
+        print(
+            "NOTE: The predicted H*(10) is a plug-in estimate based on the "
+            "posterior-mean photon count and posterior-mean normalized spectrum. "
+            "The ROOT output does not contain joint posterior samples of photon "
+            "count and spectrum, so their posterior correlation cannot be included."
+        )
+    else:
+        dose_true_photon_counts = (
+            true_n_primary_gammas if true_n_primary_gammas is not None else args.photons
+        )
+        dose_predicted_photon_counts = args.photons
+        if true_n_primary_gammas is not None:
+            print(
+                "\nMultiplicity inference is disabled: H*(10) uses the true "
+                "event-wise photon count for the reference and the fixed assumed "
+                f"count ({args.photons}) for the reconstruction."
+            )
+        else:
+            print(
+                "\nUsing the fixed photon count for both H*(10) reference and "
+                "reconstruction:",
+                args.photons,
+                "gamma rays per pulse.",
+            )
+
     # Interpolate the fluence-to-H*(10) coefficients at the 50 bin centers.
     conversion_factor_bins = np.interp(
         energy_bins,
@@ -858,13 +1171,13 @@ def main():
     true_hstar10 = calculate_dose_equivalent(
         truth,
         conversion_factor_bins,
-        args.photons,
+        dose_true_photon_counts,
         args.area_cm2,
     )
     predicted_hstar10 = calculate_dose_equivalent(
         prediction,
         conversion_factor_bins,
-        args.photons,
+        dose_predicted_photon_counts,
         args.area_cm2,
     )
 

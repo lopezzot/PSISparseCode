@@ -35,7 +35,22 @@ void BayesianUnfolding() {
 
   const int nLayers = 180;
   const int nBins = 50;
-  const int nPhotons = 10000;
+
+  // Select the photon multiplicity inference mode.
+  const bool inferPhotonMultiplicity = true;
+
+  // Fixed photon multiplicity used in fixed-inference mode.
+  const int fixedPhotonCount = 10000;
+
+  // Photon multiplicity range for variable inference.
+  const int minPhotonCount = 1000;
+  const int maxPhotonCount = 10000;
+
+  // Reference multiplicity used to calculate the response variances.
+  const int responseReferencePhotonCount = 10000;
+
+  // Temporary compatibility alias for the existing implementation.
+  const int nPhotons = fixedPhotonCount;
 
   const double pi = 3.14159265358979323846;
 
@@ -105,8 +120,12 @@ void BayesianUnfolding() {
   // Load original dataset
   // ------------------------------------------------------------------------
 
+  // events with fixed number of gammas
+  // std::unique_ptr<TFile> dataFile(
+  //    TFile::Open("../ml/layer_signals.root", "READ"));
+  // events with changing number of gammas
   std::unique_ptr<TFile> dataFile(
-      TFile::Open("../ml/layer_signals.root", "READ"));
+      TFile::Open("../ml/layer_signals_wchanginggammas.root", "READ"));
 
   if (!dataFile || dataFile->IsZombie()) {
     std::cerr << "Cannot open original dataset." << std::endl;
@@ -143,6 +162,8 @@ void BayesianUnfolding() {
   std::vector<std::vector<double>> observedProfiles;
   std::vector<std::vector<double>> trueSpectra;
   std::vector<Long64_t> originalEventIDs;
+  // Store the true photon multiplicity for each event.
+  std::vector<int> truePhotonCounts;
 
   const Long64_t nPulses = tree->GetEntries();
 
@@ -154,9 +175,18 @@ void BayesianUnfolding() {
     }
 
     if (layerEdep->size() != nLayers || gammaSpectrum->size() != nBins ||
-        nPrimary != nPhotons) {
+        nPrimary <= 0) {
 
       std::cerr << "Invalid event: " << entry << std::endl;
+      return;
+    }
+
+    // Check the allowed multiplicity range in variable-inference mode.
+    if (inferPhotonMultiplicity &&
+        (nPrimary < minPhotonCount || nPrimary > maxPhotonCount)) {
+
+      std::cerr << "Photon multiplicity outside the configured range. "
+                << "Event: " << entry << ", N_gamma: " << nPrimary << std::endl;
       return;
     }
 
@@ -172,7 +202,7 @@ void BayesianUnfolding() {
       sum += value;
     }
 
-    if (std::abs(sum - nPhotons) > 1e-6) {
+    if (std::abs(sum - static_cast<double>(nPrimary)) > 1e-6) {
       std::cerr << "Invalid truth spectrum: " << entry << std::endl;
       return;
     }
@@ -183,7 +213,11 @@ void BayesianUnfolding() {
     }
 
     trueSpectra.push_back(std::move(truth));
-    // Store the original Geant4 event ID
+
+    // Store the true photon multiplicity.
+    truePhotonCounts.push_back(nPrimary);
+
+    // Store the original Geant4 event ID.
     originalEventIDs.push_back(geant4EventID);
   }
 
@@ -197,6 +231,8 @@ void BayesianUnfolding() {
   // theta[0] = Ap / Ac
   // theta[1] = Peak energy (MeV)
   // theta[2] = Peak sigma (MeV)
+  // theta[3] = Number of primary gamma photons (integer-valued, variable mode
+  // only)
 
   const double Emin = 0.1;
   const double Emax = 500.0;
@@ -290,21 +326,22 @@ void BayesianUnfolding() {
   // ------------------------------------------------------------------------
 
   auto logPrior = [&](const std::vector<double> &theta) -> double {
-    if (theta.size() != 3)
+    const size_t expectedSize = inferPhotonMultiplicity ? 4u : 3u;
+
+    if (theta.size() != expectedSize)
       return -std::numeric_limits<double>::infinity();
 
     const double ratio = theta[0];
     const double Ep = theta[1];
     const double sigma = theta[2];
 
-    // Physical parameter limits
+    // Check the spectral parameter limits.
     if (ratio <= 0.0 || Ep < EpMin || Ep > EpMax || sigma < sigmaMin ||
         sigma > sigmaMax)
       return -std::numeric_limits<double>::infinity();
 
-    // Induced probability density of Ap / Ac
+    // Induced probability density of Ap / Ac.
     const double lower = std::max(AcMin, ApMin / ratio);
-
     const double upper = std::min(AcMax, ApMax / ratio);
 
     if (upper <= lower)
@@ -316,9 +353,28 @@ void BayesianUnfolding() {
     if (ratioDensity <= 0.0)
       return -std::numeric_limits<double>::infinity();
 
-    // Independent uniform priors on Ep and sigma
-    return std::log(ratioDensity) - std::log(EpMax - EpMin) -
-           std::log(sigmaMax - sigmaMin);
+    // Independent uniform priors on Ep and sigma.
+    double logPriorValue = std::log(ratioDensity) - std::log(EpMax - EpMin) -
+                           std::log(sigmaMax - sigmaMin);
+
+    // Add the discrete uniform prior on photon multiplicity.
+    if (inferPhotonMultiplicity) {
+
+      const double nGamma = theta[3];
+      const double roundedNGamma = std::round(nGamma);
+
+      if (!std::isfinite(nGamma) || std::abs(nGamma - roundedNGamma) > 1e-9 ||
+          roundedNGamma < minPhotonCount || roundedNGamma > maxPhotonCount) {
+
+        return -std::numeric_limits<double>::infinity();
+      }
+
+      const int numberOfAllowedValues = maxPhotonCount - minPhotonCount + 1;
+
+      logPriorValue -= std::log(static_cast<double>(numberOfAllowedValues));
+    }
+
+    return logPriorValue;
   };
 
   std::cout << "\nParametric spectrum and prior initialized." << std::endl;
@@ -331,33 +387,34 @@ void BayesianUnfolding() {
   // 1. Calculate the expected longitudinal detector profile
   // ------------------------------------------------------------------------
 
-  auto predictProfile =
-      [&](const std::vector<double> &p) -> std::vector<double> {
+  auto predictProfile = [&](const std::vector<double> &p,
+                            double nGamma) -> std::vector<double> {
     std::vector<double> predicted(nLayers, 0.0);
 
     for (int l = 0; l < nLayers; ++l) {
       for (int j = 0; j < nBins; ++j) {
-        predicted[l] += nPhotons * R(l, j) * p[j];
+        predicted[l] += nGamma * R(l, j) * p[j];
       }
     }
 
     return predicted;
   };
-
   // ------------------------------------------------------------------------
   // 2. Calculate the expected variance in each detector layer
   // ------------------------------------------------------------------------
 
-  auto predictVariance =
-      [&](const std::vector<double> &p) -> std::vector<double> {
+  auto predictVariance = [&](const std::vector<double> &p,
+                             double nGamma) -> std::vector<double> {
     std::vector<double> variance(nLayers, 0.0);
 
     for (int l = 0; l < nLayers; ++l) {
+
       double meanPerPhoton = 0.0;
       double secondMoment = 0.0;
       double showerVariance = 0.0;
 
       for (int j = 0; j < nBins; ++j) {
+
         const double response = R(l, j);
 
         meanPerPhoton += p[j] * response;
@@ -367,19 +424,22 @@ void BayesianUnfolding() {
         showerVariance += p[j] * C[j][l];
       }
 
-      // Account for fluctuations in the photon energy distribution
-      double spectrumVariance =
-          nPhotons * (secondMoment - meanPerPhoton * meanPerPhoton);
+      // Scale the shower variance to the current photon multiplicity.
+      const double scaledShowerVariance =
+          (nGamma / responseReferencePhotonCount) * showerVariance;
 
-      spectrumVariance = std::max(0.0, spectrumVariance);
+      // Account for fluctuations in the photon energy distribution.
+      const double responseMeanVariance =
+          std::max(0.0, secondMoment - meanPerPhoton * meanPerPhoton);
 
-      // Combine shower and spectrum fluctuations
-      variance[l] = showerVariance + spectrumVariance;
+      const double spectrumVariance = nGamma * responseMeanVariance;
+
+      // Combine the two independent variance contributions.
+      variance[l] = scaledShowerVariance + spectrumVariance;
     }
 
     return variance;
   };
-
   // ------------------------------------------------------------------------
   // 3. Gaussian diagonal log-likelihood
   // ------------------------------------------------------------------------
@@ -390,14 +450,19 @@ void BayesianUnfolding() {
     if (observedProfile.size() != nLayers)
       return -std::numeric_limits<double>::infinity();
 
-    // Convert parameters into a normalized spectrum
+    // Convert parameters into a normalized spectrum.
     const std::vector<double> p = spectrumFromParameters(theta);
 
-    // Calculate the predicted detector profile
-    const std::vector<double> predicted = predictProfile(p);
+    // Select the photon multiplicity according to the inference mode.
+    const double nGamma = inferPhotonMultiplicity
+                              ? theta[3]
+                              : static_cast<double>(fixedPhotonCount);
 
-    // Calculate the predicted variance
-    const std::vector<double> variance = predictVariance(p);
+    // Calculate the predicted detector profile.
+    const std::vector<double> predicted = predictProfile(p, nGamma);
+
+    // Calculate the predicted variance.
+    const std::vector<double> variance = predictVariance(p, nGamma);
 
     double logL = 0.0;
 
@@ -457,12 +522,18 @@ void BayesianUnfolding() {
   // Save plots for the first four pulses
   const Long64_t nEventsToPlot = 4;
 
-  // Proposal widths for the three parameters
+  // Number of parameters sampled by the Markov chain.
+  const int nParameters = inferPhotonMultiplicity ? 4 : 3;
+
+  // Proposal widths for the spectral parameters.
   const double proposalWidth[3] = {
       0.05, // Relative amplitude ratio
       8.0,  // Peak energy in MeV
       0.10  // Peak width in MeV
   };
+
+  // Maximum absolute integer step for photon multiplicity proposals.
+  const int maxPhotonMultiplicityStep = 500;
 
   // Reproducible random-number generator
   TRandom3 rng(123456);
@@ -503,6 +574,15 @@ void BayesianUnfolding() {
 
   int posteriorSampleCount = 0;
 
+  // Photon multiplicity reconstruction results.
+  int truthNPrimaryGammas = 0;
+  double meanNPrimaryGammas = 0.0;
+  double nPrimaryGammasQ16 = 0.0;
+  double nPrimaryGammasQ84 = 0.0;
+
+  // Store whether photon multiplicity was inferred or fixed.
+  int multiplicityInferenceEnabled = inferPhotonMultiplicity ? 1 : 0;
+
   std::vector<double> outputTruthSpectrum(nBins, 0.0);
   std::vector<double> outputRecoSpectrum(nBins, 0.0);
   std::vector<double> outputSpectrumQ16(nBins, 0.0);
@@ -533,6 +613,23 @@ void BayesianUnfolding() {
 
   resultTree.Branch("reconstruction_time_ms", &eventReconstructionTimeMs,
                     "reconstruction_time_ms/D");
+
+  // Photon multiplicity information.
+  resultTree.Branch("truth_n_primary_gammas", &truthNPrimaryGammas,
+                    "truth_n_primary_gammas/I");
+
+  resultTree.Branch("mean_n_primary_gammas", &meanNPrimaryGammas,
+                    "mean_n_primary_gammas/D");
+
+  resultTree.Branch("n_primary_gammas_q16", &nPrimaryGammasQ16,
+                    "n_primary_gammas_q16/D");
+
+  resultTree.Branch("n_primary_gammas_q84", &nPrimaryGammasQ84,
+                    "n_primary_gammas_q84/D");
+
+  resultTree.Branch("multiplicity_inference_enabled",
+                    &multiplicityInferenceEnabled,
+                    "multiplicity_inference_enabled/I");
 
   // ------------------------------------------------------------------------
   // 4. Quantile calculation
@@ -586,23 +683,36 @@ void BayesianUnfolding() {
     // 6. Initialize the Markov chain from the prior
     // --------------------------------------------------------------------
 
-    std::vector<double> currentTheta(3, 0.0);
+    std::vector<double> currentTheta(nParameters, 0.0);
 
     double currentLogPosterior = -std::numeric_limits<double>::infinity();
 
     bool initialized = false;
 
     for (int attempt = 0; attempt < 1000; ++attempt) {
-      // Sample the original independent amplitudes
+      // Sample the original independent amplitudes.
       const double Ac = rng.Uniform(AcMin, AcMax);
       const double Ap = rng.Uniform(ApMin, ApMax);
 
-      // Sample peak energy and width
+      // Sample peak energy and width.
       const double Ep = rng.Uniform(EpMin, EpMax);
       const double sigma = rng.Uniform(sigmaMin, sigmaMax);
 
-      currentTheta = {Ap / Ac, Ep, sigma};
+      // Initialize the spectral parameters.
+      currentTheta[0] = Ap / Ac;
+      currentTheta[1] = Ep;
+      currentTheta[2] = sigma;
 
+      // Initialize photon multiplicity independently of the spectrum.
+      if (inferPhotonMultiplicity) {
+
+        const int allowedPhotonCounts = maxPhotonCount - minPhotonCount + 1;
+
+        const int initialNGamma =
+            minPhotonCount + static_cast<int>(rng.Integer(allowedPhotonCounts));
+
+        currentTheta[3] = static_cast<double>(initialNGamma);
+      }
       currentLogPosterior = logPosterior(currentTheta, observedProfile);
 
       if (std::isfinite(currentLogPosterior)) {
@@ -626,13 +736,28 @@ void BayesianUnfolding() {
     int acceptedProduction = 0;
 
     for (int iteration = 0; iteration < nIterations; ++iteration) {
-      // Generate a new candidate from the current state
+
+      // Generate a new candidate from the current state.
       std::vector<double> proposedTheta = currentTheta;
 
+      // Propose changes to the three spectral parameters.
       for (int k = 0; k < 3; ++k) {
         proposedTheta[k] += rng.Gaus(0.0, proposalWidth[k]);
       }
 
+      // Propose an integer-valued multiplicity change when enabled.
+      if (inferPhotonMultiplicity) {
+
+        // Draw a symmetric non-zero integer step.
+        const int draw =
+            static_cast<int>(rng.Integer(2 * maxPhotonMultiplicityStep));
+
+        const int deltaNGamma = (draw < maxPhotonMultiplicityStep)
+                                    ? draw - maxPhotonMultiplicityStep
+                                    : draw - maxPhotonMultiplicityStep + 1;
+
+        proposedTheta[3] += deltaNGamma;
+      }
       // Evaluate the proposed state
       const double proposedLogPosterior =
           logPosterior(proposedTheta, observedProfile);
@@ -682,19 +807,24 @@ void BayesianUnfolding() {
     // 8. Calculate the posterior mean of the parameters
     // --------------------------------------------------------------------
 
-    std::vector<double> meanTheta(3, 0.0);
+    std::vector<double> meanTheta(nParameters, 0.0);
 
     for (const auto &theta : posteriorTheta) {
-      for (int k = 0; k < 3; ++k)
+      for (int k = 0; k < nParameters; ++k) {
         meanTheta[k] += theta[k];
+      }
     }
-
     for (double &value : meanTheta)
       value /= posteriorTheta.size();
 
     meanRatio = meanTheta[0];
     meanPeakEnergy = meanTheta[1];
     meanPeakSigma = meanTheta[2];
+
+    if (inferPhotonMultiplicity) {
+      std::cout << "Posterior mean photon multiplicity: " << meanTheta[3]
+                << std::endl;
+    }
 
     // --------------------------------------------------------------------
     // 9. Build the spectrum for every posterior sample
@@ -729,6 +859,35 @@ void BayesianUnfolding() {
       spectrumQ16[j] = calculateQuantile(samplesByBin[j], 0.16);
 
       spectrumQ84[j] = calculateQuantile(samplesByBin[j], 0.84);
+    }
+
+    // Store the true photon multiplicity for validation.
+    truthNPrimaryGammas = truePhotonCounts[ievt];
+
+    if (inferPhotonMultiplicity) {
+
+      // Collect photon multiplicity samples from the posterior.
+      std::vector<double> photonMultiplicitySamples;
+      photonMultiplicitySamples.reserve(posteriorTheta.size());
+
+      for (const auto &theta : posteriorTheta) {
+        photonMultiplicitySamples.push_back(theta[3]);
+      }
+
+      // Calculate posterior mean and 68% credible interval.
+      meanNPrimaryGammas = meanTheta[3];
+
+      nPrimaryGammasQ16 = calculateQuantile(photonMultiplicitySamples, 0.16);
+
+      nPrimaryGammasQ84 = calculateQuantile(photonMultiplicitySamples, 0.84);
+
+    } else {
+
+      // The photon multiplicity is fixed and is not inferred.
+      meanNPrimaryGammas = fixedPhotonCount;
+
+      nPrimaryGammasQ16 = fixedPhotonCount;
+      nPrimaryGammasQ84 = fixedPhotonCount;
     }
 
     // ------------------------------------------------------------------------
