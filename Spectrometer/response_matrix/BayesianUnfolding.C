@@ -14,6 +14,7 @@
 // ROOT libraries
 #include "TCanvas.h"
 #include "TFile.h"
+#include "TGraph.h"
 #include "TGraphAsymmErrors.h"
 #include "TH1D.h"
 #include "TLegend.h"
@@ -517,7 +518,7 @@ void BayesianUnfolding() {
   const int thinning = 5;
 
   // Set to -1 to process all available pulses
-  const Long64_t maxEventsToProcess = 1500;
+  const Long64_t maxEventsToProcess = 150;
 
   // Save plots for the first four pulses
   const Long64_t nEventsToPlot = 4;
@@ -735,6 +736,13 @@ void BayesianUnfolding() {
     int acceptedTotal = 0;
     int acceptedProduction = 0;
 
+    // Store the full Markov-chain history for diagnostic plots.
+    std::vector<std::vector<double>> chainTrace;
+
+    if (ievt < nEventsToPlot) {
+      chainTrace.reserve(nIterations);
+    }
+
     for (int iteration = 0; iteration < nIterations; ++iteration) {
 
       // Generate a new candidate from the current state.
@@ -786,6 +794,10 @@ void BayesianUnfolding() {
       // Store the current state after burn-in
       if (iteration >= nBurnIn && (iteration - nBurnIn) % thinning == 0) {
         posteriorTheta.push_back(currentTheta);
+      }
+      // Store the current chain state at every iteration.
+      if (ievt < nEventsToPlot) {
+        chainTrace.push_back(currentTheta);
       }
     }
 
@@ -1020,8 +1032,8 @@ void BayesianUnfolding() {
       canvas.Modified();
       canvas.Update();
 
-      // Save the plot as PNG
-      TString pngName = TString::Format("Bayesian_event_%04lld.png",
+      // Save the plot as PDF
+      TString pngName = TString::Format("Bayesian_event_%04lld.pdf",
                                         static_cast<long long>(ievt));
 
       canvas.SaveAs(pngName.Data());
@@ -1035,6 +1047,210 @@ void BayesianUnfolding() {
       canvas.Write();
     }
 
+    if (ievt < nEventsToPlot) {
+      // Calculate the posterior-mean predicted detector profile.
+      std::vector<double> meanPredictedProfile(nLayers, 0.0);
+
+      for (const auto &theta : posteriorTheta) {
+
+        // Reconstruct the normalized spectrum for this posterior sample.
+        const std::vector<double> p = spectrumFromParameters(theta);
+
+        // Retrieve the photon multiplicity for this sample.
+        const double nGamma = inferPhotonMultiplicity
+                                  ? theta[3]
+                                  : static_cast<double>(fixedPhotonCount);
+
+        // Calculate the predicted longitudinal profile.
+        const std::vector<double> predicted = predictProfile(p, nGamma);
+
+        // Accumulate the predicted energy deposition.
+        for (int l = 0; l < nLayers; ++l) {
+          meanPredictedProfile[l] += predicted[l];
+        }
+      }
+
+      // Normalize the accumulated profile.
+      for (double &value : meanPredictedProfile) {
+        value /= static_cast<double>(posteriorTheta.size());
+      }
+
+      // Create histograms for the observed and reconstructed profiles.
+      const Long64_t eventID = originalEventIDs[ievt];
+
+      TString observedName = TString::Format("hObservedProfile_%04lld",
+                                             static_cast<long long>(eventID));
+
+      TString predictedName = TString::Format("hPredictedProfile_%04lld",
+                                              static_cast<long long>(eventID));
+
+      TH1D hObservedProfile(observedName.Data(),
+                            "Longitudinal energy-deposition profile", nLayers,
+                            0.5, nLayers + 0.5);
+
+      TH1D hPredictedProfile(predictedName.Data(),
+                             "Longitudinal energy-deposition profile", nLayers,
+                             0.5, nLayers + 0.5);
+
+      hObservedProfile.SetDirectory(nullptr);
+      hPredictedProfile.SetDirectory(nullptr);
+
+      // Fill the histograms.
+      for (int l = 0; l < nLayers; ++l) {
+
+        hObservedProfile.SetBinContent(l + 1, observedProfile[l]);
+
+        hPredictedProfile.SetBinContent(l + 1, meanPredictedProfile[l]);
+      }
+
+      // Configure the observed profile.
+      hObservedProfile.SetMarkerStyle(20);
+      hObservedProfile.SetMarkerSize(0.7);
+      hObservedProfile.SetMarkerColor(kBlack);
+      hObservedProfile.SetLineColor(kBlack);
+
+      // Configure the reconstructed profile.
+      hPredictedProfile.SetLineColor(kRed + 1);
+      hPredictedProfile.SetLineWidth(2);
+      hPredictedProfile.SetLineStyle(1);
+
+      // Configure axes.
+      hObservedProfile.GetXaxis()->SetTitle("Detector layer");
+      hObservedProfile.GetYaxis()->SetTitle("Deposited energy [MeV]");
+
+      hObservedProfile.SetStats(false);
+      hPredictedProfile.SetStats(false);
+
+      const double profileMaximum =
+          1.2 * std::max(hObservedProfile.GetMaximum(),
+                         hPredictedProfile.GetMaximum());
+
+      hObservedProfile.SetMaximum(profileMaximum);
+      hObservedProfile.SetMinimum(0.0);
+
+      // Create canvas.
+      TString depositionCanvasName = TString::Format(
+          "cDeposition_%04lld", static_cast<long long>(eventID));
+
+      TCanvas depositionCanvas(depositionCanvasName.Data(),
+                               "Observed vs Bayesian reconstructed profile",
+                               1000, 650);
+
+      // Draw profiles.
+      hObservedProfile.Draw("P");
+      hPredictedProfile.Draw("HIST SAME");
+
+      // Add legend.
+      TLegend depositionLegend(0.48, 0.15, 0.72, 0.27);
+      depositionLegend.SetTextSize(0.025);
+      depositionLegend.SetBorderSize(0);
+      depositionLegend.SetFillStyle(0);
+
+      depositionLegend.AddEntry(&hObservedProfile, "Geant4 observed profile",
+                                "p");
+
+      depositionLegend.AddEntry(&hPredictedProfile,
+                                "Bayesian posterior-mean prediction", "l");
+
+      depositionLegend.Draw();
+
+      depositionCanvas.Modified();
+      depositionCanvas.Update();
+
+      // Save the plot.
+      TString depositionFilename =
+          TString::Format("Bayesian_deposition_event_%04lld.pdf",
+                          static_cast<long long>(eventID));
+
+      depositionCanvas.SaveAs(depositionFilename.Data());
+
+      std::cout << "Deposition profile plot saved: " << depositionFilename
+                << std::endl;
+
+      // Create MCMC trace plots for all inferred parameters.
+      TString traceCanvasName =
+          TString::Format("cTrace_%04lld", static_cast<long long>(eventID));
+
+      TCanvas traceCanvas(traceCanvasName.Data(),
+                          "Bayesian MCMC parameter traces", 1200, 900);
+
+      traceCanvas.Divide(2, 2);
+
+      // Initialize graphs.
+      TGraph gRatio;
+      TGraph gPeakEnergy;
+      TGraph gPeakSigma;
+      TGraph gPhotonMultiplicity;
+
+      // Fill the graphs with the full chain history.
+      for (int iteration = 0; iteration < nIterations; ++iteration) {
+
+        const std::vector<double> &state = chainTrace[iteration];
+
+        gRatio.SetPoint(iteration, iteration, state[0]);
+
+        gPeakEnergy.SetPoint(iteration, iteration, state[1]);
+
+        gPeakSigma.SetPoint(iteration, iteration, state[2]);
+
+        if (inferPhotonMultiplicity) {
+          gPhotonMultiplicity.SetPoint(iteration, iteration, state[3]);
+        }
+      }
+
+      // Configure graph styles.
+      gRatio.SetLineColor(kBlue + 1);
+      gRatio.SetLineWidth(1);
+
+      gPeakEnergy.SetLineColor(kRed + 1);
+      gPeakEnergy.SetLineWidth(1);
+
+      gPeakSigma.SetLineColor(kGreen + 2);
+      gPeakSigma.SetLineWidth(1);
+
+      gPhotonMultiplicity.SetLineColor(kMagenta + 1);
+      gPhotonMultiplicity.SetLineWidth(1);
+
+      // Draw amplitude-ratio trace.
+      traceCanvas.cd(1);
+
+      gRatio.SetTitle("Amplitude ratio;MCMC iteration;r");
+      gRatio.Draw("AL");
+
+      // Draw peak-energy trace.
+      traceCanvas.cd(2);
+
+      gPeakEnergy.SetTitle("Peak energy;MCMC iteration;E_{p} [MeV]");
+      gPeakEnergy.Draw("AL");
+
+      // Draw peak-width trace.
+      traceCanvas.cd(3);
+
+      gPeakSigma.SetTitle("Peak width;MCMC iteration;#sigma_{p} [MeV]");
+      gPeakSigma.Draw("AL");
+
+      // Draw photon-multiplicity trace.
+      if (inferPhotonMultiplicity) {
+
+        traceCanvas.cd(4);
+
+        gPhotonMultiplicity.SetTitle(
+            "Photon multiplicity;MCMC iteration;N_{#gamma}");
+
+        gPhotonMultiplicity.Draw("AL");
+      }
+
+      // Save trace plots.
+      traceCanvas.Modified();
+      traceCanvas.Update();
+
+      TString traceFilename = TString::Format("Bayesian_trace_event_%04lld.pdf",
+                                              static_cast<long long>(eventID));
+
+      traceCanvas.SaveAs(traceFilename.Data());
+
+      std::cout << "MCMC trace plot saved: " << traceFilename << std::endl;
+    }
     if ((ievt + 1) % 10 == 0) {
       std::cout << "Completed " << ievt + 1 << " events." << std::endl;
     }
