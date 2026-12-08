@@ -518,7 +518,7 @@ void BayesianUnfolding() {
   const int thinning = 5;
 
   // Set to -1 to process all available pulses
-  const Long64_t maxEventsToProcess = 150;
+  const Long64_t maxEventsToProcess = 1500;
 
   // Save plots for the first four pulses
   const Long64_t nEventsToPlot = 4;
